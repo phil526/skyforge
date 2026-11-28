@@ -158,6 +158,12 @@ body.has-pad #ws .hints { display: block; left: auto; transform: none; right: 21
 #tb-fire { width: 76px; height: 76px; right: calc(34px + var(--safe-r)); bottom: calc(128px + var(--safe-b)); background: var(--red); color: var(--white); font-size: 21px; }
 #tb-brake { width: 54px; height: 54px; right: calc(124px + var(--safe-r)); bottom: calc(100px + var(--safe-b)); font-size: 14px; }
 #tb-cam { width: 46px; height: 46px; right: calc(200px + var(--safe-r)); bottom: calc(20px + var(--safe-b)); font-size: 13px; }
+#tb-missile { width: 60px; height: 60px; right: calc(122px + var(--safe-r)); bottom: calc(164px + var(--safe-b)); font-size: 11px; --c: #ffb347; }
+#tb-laser { width: 64px; height: 64px; right: calc(28px + var(--safe-r)); bottom: calc(212px + var(--safe-b)); font-size: 13px; --c: #7ff6ff; }
+/* recharge fill: --k goes 0..1 */
+.tb.cd { background: conic-gradient(var(--c) calc(var(--k, 1) * 360deg), #b9c0cc 0); }
+.tb.cd.ready { box-shadow: 3px 3px 0 var(--ink), 0 0 14px var(--c); }
+#tb-roll { width: 58px; height: 58px; right: calc(196px + var(--safe-r)); bottom: calc(82px + var(--safe-b)); font-size: 15px; background: var(--yellow); }
 
 #rotate { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: var(--red); text-align: center; padding: 24px; z-index: 50; }
 #rotate .ic { font-size: 70px; animation: spin 2s ease-in-out infinite; }

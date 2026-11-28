@@ -360,9 +360,9 @@ function openPause() {
 }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
-  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X or RB fire · LT brake · right stick look · Y camera';
-  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · CAM swaps view';
-  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · B brake · IJKL look · C camera';
+  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT brake · B barrel roll · right stick look · Y camera';
+  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · CAM swaps view';
+  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B brake · R barrel roll · IJKL look · C camera';
 }
 
 // results
@@ -476,6 +476,9 @@ const tbFly = el('button', 'tb on', 'FLY<br>ON', touchEl); tbFly.id = 'tb-fly';
 const tbFire = el('button', 'tb', 'FIRE', touchEl); tbFire.id = 'tb-fire';
 const tbBrake = el('button', 'tb', 'STOP', touchEl); tbBrake.id = 'tb-brake';
 const tbCam = el('button', 'tb', 'CAM', touchEl); tbCam.id = 'tb-cam';
+const tbRoll = el('button', 'tb', 'ROLL', touchEl); tbRoll.id = 'tb-roll';
+const tbMissile = el('button', 'tb cd', 'MISSILES', touchEl); tbMissile.id = 'tb-missile';
+const tbLaser = el('button', 'tb cd', 'BIG<br>LASER', touchEl); tbLaser.id = 'tb-laser';
 let stickId: number | null = null, sx0 = 0, sy0 = 0;
 let lookId: number | null = null, lx0 = 0, ly0 = 0;
 function setFly(on: boolean) { input.touch.thrust = on; tbFly.classList.toggle('on', on); tbFly.innerHTML = on ? 'FLY<br>ON' : 'FLY<br>OFF'; }
@@ -487,6 +490,10 @@ function hold(btn: HTMLElement, key: 'boost' | 'fire' | 'brake') {
 hold(tbBoost, 'boost'); hold(tbFire, 'fire'); hold(tbBrake, 'brake');
 tbFly.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); setFly(!input.touch.thrust); });
 tbCam.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); pilot?.toggleCam(); });
+for (const [btn, go] of [[tbMissile, () => pilot?.homingMissiles()], [tbLaser, () => pilot?.bigLaser()]] as [HTMLElement, () => void][]) {
+  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); btn.classList.add('held'); setTimeout(() => btn.classList.remove('held'), 150); go(); });
+}
+tbRoll.addEventListener('pointerdown', (e) => { e.preventDefault(); tbRoll.classList.add('held'); setTimeout(() => tbRoll.classList.remove('held'), 150); pilot?.roll(); });
 zone.addEventListener('pointerdown', (e) => {
   e.preventDefault(); stickId = e.pointerId; sx0 = e.clientX; sy0 = e.clientY; zone.setPointerCapture(e.pointerId);
   input.touch.active = true; input.lastDevice = 'touch';
@@ -676,9 +683,9 @@ function enterWorkshop() {
 }
 
 function updateFlightHints() {
-  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + (loadout.weapon !== 'none' ? padHint('X', 'x', 'fire') : '') + padHint('LT', '', 'brake') + padHint('Y', 'y', 'camera') + padHint('☰', '', 'pause');
+  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + (loadout.weapon !== 'none' ? padHint('X', 'x', 'fire') : '') + padHint('LT', '', 'brake') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'camera') + padHint('☰', '', 'pause');
   else if (isTouch) flightHints.innerHTML = '';
-  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + (loadout.weapon !== 'none' ? padHint('F', '', 'fire') : '') + padHint('B', '', 'brake') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
+  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + (loadout.weapon !== 'none' ? padHint('F', '', 'fire') : '') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
 }
 
 // ------------------------------------------------------------------ resize / loop
@@ -780,6 +787,9 @@ function step(dt: number) {
       for (const a of acts) {
         if (a === 'start') { openPause(); break; }
         if (a === 'cam') pilot.toggleCam();
+        if (a === 'roll') pilot.roll();
+        if (a === 'lb') pilot.homingMissiles();
+        if (a === 'rb') pilot.bigLaser();
       }
     }
     if (screen === 'flight' || screen === 'results') {
@@ -798,6 +808,9 @@ function step(dt: number) {
       const bb = gauge.querySelector('#boostbar') as HTMLElement;
       (bb.firstChild as HTMLElement).style.transform = `scaleX(${pilot.boostTank.toFixed(3)})`;
       bb.classList.toggle('low', pilot.boostTank < 0.25);
+      const mk = pilot.missileReady, lk = pilot.megaReady;
+      tbMissile.style.setProperty('--k', mk.toFixed(3)); tbMissile.classList.toggle('ready', mk >= 1);
+      tbLaser.style.setProperty('--k', lk.toFixed(3)); tbLaser.classList.toggle('ready', lk >= 1);
       drawMap();
       worldSfx.update(dt, pilot, mission, world);
       if (st.done && screen === 'flight') {
