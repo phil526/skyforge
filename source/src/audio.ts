@@ -208,7 +208,10 @@ class Sfx {
   /** Reverb on voices (hangar on, open sky off). */
   voiceRoom(v: number) { if (this.ctx) this.voiceRev.gain.setTargetAtTime(v, this.ctx.currentTime, 0.2); }
   /** Say a voice line (r_* Rivet, c_* helmet computer). Computer lines queue unless interrupt. */
+  /** recorded lines that still say the old name (SKYFORGE); kept silent until they are recorded again */
+  private oldName = new Set(['r_mk1', 'r_full', 'c_os']);
   speak(key: string, interrupt = false) {
+    if (this.oldName.has(key)) { if (key === 'r_full') key = 'r_got'; else return; }
     if (!this.ctx || !this.voicesOn || !this.has('voice', key)) return;
     const who: Who = key.startsWith('c_') ? 'computer' : 'rivet';
     const ch = this.vc[who];
@@ -407,6 +410,13 @@ class Sfx {
     if (!this.ctx) return; const t = this.ctx.currentTime; const o = this.out(0.4);
     this.tone('sawtooth', 2400, 300, t, 0.003, 0.12, 0.25, o);
     this.tone('square', 1200, 150, t, 0.003, 0.05, 0.3, o);
+  }
+  /** armoured footstep */
+  step(heavy = 1) {
+    if (!this.ctx) return;
+    this.playAny(['clank1', 'clank2'], { vol: 0.13 * heavy, rate: 1.5 / heavy + Math.random() * 0.15 });
+    const t = this.ctx.currentTime;
+    this.tone('sine', 120 / heavy, 50, t, 0.003, 0.18 * heavy, 0.12, this.out(0));
   }
   /** wrist blaster shot: a short bright "pew", panned to the arm that fired */
   pew(side = 0) {

@@ -8,7 +8,7 @@ export type MissionId = 'free' | 'race' | 'rescue' | 'range';
 
 export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: string; medals?: [number, number, number] }[] = [
   { id: 'race', name: 'Sky Ring Race', blurb: 'Fly through 12 rings around the islands as fast as you can.', icon: '◎', medals: [50, 70, 100] },
-  { id: 'rescue', name: 'Rescue Run', blurb: 'Five people need help. Pick them up and fly them to the Skyforge pad.', icon: '✚', medals: [150, 220, 320] },
+  { id: 'rescue', name: 'Rescue Run', blurb: 'Five people need help. Pick them up and fly them to the Rocket pad.', icon: '✚', medals: [150, 220, 320] },
   { id: 'range', name: 'Target Range', blurb: 'Pop 20 balloons and training drones. No weapon? Fly into them!', icon: '◉', medals: [60, 90, 130] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
@@ -286,7 +286,7 @@ export class Mission {
             if (ps.pick > 0.5) {
               ps.state = 'carried'; this.carried.push(ps); ps.beacon.visible = false; sfx.rescue(); sfx.cheer(false);
               p.word('GOTCHA!', ps.obj.position.clone().add(new THREE.Vector3(0, 3, 0)), { size: 44, fill: '#40f2ff' }, true);
-              this.say(this.carried.length >= cap ? 'Full! Fly them to the Skyforge pad' : 'Got them! ' + (cap - this.carried.length) + ' more seat' + (cap - this.carried.length > 1 ? 's' : ''), 2.5, this.carried.length >= cap ? 'r_full' : Math.random() < 0.5 ? 'r_got' : 'c_passenger');
+              this.say(this.carried.length >= cap ? 'Full! Fly them to the Rocket pad' : 'Got them! ' + (cap - this.carried.length) + ' more seat' + (cap - this.carried.length > 1 ? 's' : ''), 2.5, this.carried.length >= cap ? 'r_full' : Math.random() < 0.5 ? 'r_got' : 'c_passenger');
             }
           } else ps.pick = Math.max(0, ps.pick - dt);
           if (d < 30 && this.carried.length >= cap && this.msgT < 0) this.say('Your suit is full. Drop people at the pad first!', 2.5, 'r_suitfull');
@@ -313,7 +313,7 @@ export class Mission {
         if (this.people.every((x) => x.state === 'safe')) { this.done = true; sfx.speak('c_complete'); }
       }
       for (const ps of this.people) if (ps.state === 'safe') (ps.obj.userData.wave as THREE.Group).rotation.z = Math.sin(this.t * 10) * 0.8 - 1.2;
-      if (this.carried.length >= cap || (this.carried.length && this.people.every((x) => x.state !== 'wait'))) { target = pad; hint = 'Fly to the Skyforge pad'; }
+      if (this.carried.length >= cap || (this.carried.length && this.people.every((x) => x.state !== 'wait'))) { target = pad; hint = 'Fly to the Rocket pad'; }
       else {
         let best: THREE.Vector3 | null = null, bd = 1e9;
         for (const ps of this.people) if (ps.state === 'wait') { const d = ps.pos.distanceTo(p.pos); if (d < bd) { bd = d; best = ps.pos; } }

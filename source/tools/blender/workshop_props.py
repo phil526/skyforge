@@ -374,7 +374,7 @@ def shell():
     p.append(B('rwstripe1', (0.03, 0.25, Z1 - Z0), (X1 - 0.03, 1.45, (Z0 + Z1) / 2), 'red'))
     p.append(B('lwstripe1', (0.03, 0.25, Z1 - Z0), (X0 + 0.03, 1.45, (Z0 + Z1) / 2), 'red'))
     p.append(text('bay_no', 'BAY 07', 0.9, (-6.0, 6.2, Z0 + 0.05), 'white', depth=0.02))
-    p.append(text('logo_wall', 'SKYFORGE', 1.1, (X0 + 0.05, 7.1, 1.0), 'white', depth=0.03, ry=PI / 2))
+    p.append(text('logo_wall', "ROCKET RONNIE'S", 0.7, (X0 + 0.05, 7.1, 1.0), 'white', depth=0.03, ry=PI / 2))
     # lamp housings on the trusses (the game adds the glowing bars)
     return finish('ws_shell', p)
 

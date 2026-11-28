@@ -78,7 +78,7 @@ let best = store.get<Record<string, number>>('best', {});
 
 // ------------------------------------------------------------------ title / loading
 const title = el('div', '', '', document.body); title.id = 'title';
-title.innerHTML = `<div class="logo">SKYFORGE</div><div class="sub">SUIT LAB</div><div class="status">Loading the suit parts…</div>`;
+title.innerHTML = `<div class="logo">ROCKET<br>RONNIE'S</div><div class="sub">ADVENTURES</div><div class="status">Loading the suit parts…</div>`;
 const titleStatus = title.querySelector('.status') as HTMLElement;
 
 // ------------------------------------------------------------------ workshop UI
@@ -360,9 +360,9 @@ function openPause() {
 }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
-  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT brake · B barrel roll · right stick look · Y camera';
-  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · CAM swaps view';
-  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B brake · R barrel roll · IJKL look · C camera';
+  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT stop · B barrel roll · right stick look · Y camera. To land: stop near the ground and let go of RT. On the ground the stick walks and A runs.';
+  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · CAM swaps view. To land: STOP near the ground (FLY turns off). On the ground the stick walks and BOOST runs.';
+  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B stop · R barrel roll · IJKL look · C camera. To land: stop near the ground and let go of Space. On the ground WASD walks and Shift runs.';
 }
 
 // results
@@ -819,6 +819,8 @@ function step(dt: number) {
       (objEl.children[2] as HTMLElement).textContent = st.capacity && missionId === 'rescue' ? `Carrying ${st.carried}/${st.capacity}` : '';
       timerEl.textContent = missionId === 'free' ? '' : fmt(st.time);
       hintEl.textContent = st.hint;
+      if (pilot.justLanded && input.touch.active) setFly(false);
+      if (pilot.landed) hintEl.textContent = input.lastDevice === 'pad' ? 'Walking! Left stick to walk · hold A to run · RT to fly' : input.touch.active ? 'Walking! Stick to walk · hold BOOST to run · FLY to take off' : 'Walking! W/S walk · A/D turn · Shift run · Space to fly';
       (gauge.querySelector('.spd') as HTMLElement).innerHTML = pilot.kmh + '<small>KM/H</small>';
       const bb = gauge.querySelector('#boostbar') as HTMLElement;
       (bb.firstChild as HTMLElement).style.transform = `scaleX(${pilot.boostTank.toFixed(3)})`;

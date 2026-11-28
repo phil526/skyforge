@@ -358,7 +358,7 @@ export class SuitUp {
     const hudT = T;
     const wname = lo.weapon === 'none' ? 'WRIST BLASTERS . READY' : optionOf('weapon', lo.weapon).name.toUpperCase() + ' . READY';
     const gname = lo.gadget === 'none' ? 'NO GADGET FITTED' : optionOf('gadget', lo.gadget).name.toUpperCase() + ' . ONLINE';
-    const lines = ['SKYFORGE OS 7.0', 'ARMOUR PLATES ........ LOCKED', 'THRUSTERS ............ ONLINE', wname, gname, 'POWER CORE ........... 100%', 'ALL SYSTEMS ONLINE'];
+    const lines = ['ROCKET OS 7.0', 'ARMOUR PLATES ........ LOCKED', 'THRUSTERS ............ ONLINE', wname, gname, 'POWER CORE ........... 100%', 'ALL SYSTEMS ONLINE'];
     this.at(hudT, () => {
       s.joints.head.visible = false;
       this.hudEl.innerHTML = `<div class="ring"></div><div class="ring r2"></div><div class="lines"></div><div class="welcome">WELCOME, ${this.opts.player.toUpperCase()}</div><div class="hbar l"><i></i></div><div class="hbar r"><i></i></div>`;

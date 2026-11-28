@@ -128,6 +128,12 @@ export class Pilot {
   private beeps: { t: number; n: number }[] = [];
   private megaEnd = new THREE.Vector3(); private megaFrom = new THREE.Vector3();
   private boomSfxCd = 0;
+  // ---- walking on the ground
+  private walkV = 0; private walkPh = 0; private liftT = 0; private braked = false;
+  /** set for one frame when the suit touches down (main.ts switches the touch FLY button off) */
+  justLanded = false;
+  /** 0..1 how much the suit is walking (for hints) */
+  get walking() { return this.landed; }
   /** 0..1 strength of speed lines */
   get fxSpeed() { return Math.min(1, Math.max(0, (this.speed01 - 0.45) / 0.55) * 0.75 + (this.boosting ? 0.35 : 0)); }
 
@@ -187,7 +193,7 @@ export class Pilot {
   get kmh() { return Math.round(this.speed * 3.6 * 2.2); }
 
   fire(press: boolean) {
-    if (!press || this.landed) return;
+    if (!press) return;
     const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
     this.firingT = 0.35;
     // wrist blasters: a bolt every 0.12 s, left and right in turn
@@ -387,7 +393,7 @@ export class Pilot {
 
   /** Homing-missile volley: six missiles that lock on to the targets ahead (fly on and pop if none). */
   homingMissiles() {
-    if (this.missileCd > 0 || this.landed) return false;
+    if (this.missileCd > 0) return false;
     this.missileCd = MISSILE_CD;
     const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
     const aim = this.pickTarget(this.pos, fwd, 6, 0.9, 240);
@@ -517,7 +523,7 @@ export class Pilot {
     // --- boost
     if (this.boostTank <= 0.02) this.boostLock = true;
     else if (this.boostTank > 0.25 || !s.boost) this.boostLock = false;
-    const wantBoost = s.boost && !this.boostLock && (s.thrust > 0.1 || this.speed > 8);
+    const wantBoost = s.boost && !this.boostLock && !this.landed && s.brake < 0.1 && (s.thrust > 0.1 || this.speed > 8);
     if (wantBoost && !this.boosting) {
       sfx.whoosh(); if (this.t - this.boostSaidT > 60) { this.boostSaidT = this.t; sfx.speak('c_boost'); }
       // boost kick: the camera punches out, energy rings burst out behind the suit
@@ -528,12 +534,22 @@ export class Pilot {
     if (this.boosting) this.boostTank = Math.max(0, this.boostTank - dt / P.boostTank);
     else this.boostTank = Math.min(1, this.boostTank + dt / (P.boostTank * 1.6));
     // --- speed
-    const thrust = this.boosting ? 1 : s.thrust;
+    const thrust = this.landed ? 0 : this.boosting ? 1 : s.thrust;
     let target = thrust * P.topSpeed * (this.boosting ? P.boostMult : 1);
     target = Math.min(target, this.speedCap);
-    if (s.brake > 0.1) target = 0;
-    const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (s.brake > 0.1 ? 60 : 14);
-    this.speed += Math.sign(target - this.speed) * Math.min(Math.abs(target - this.speed), rate * dt);
+    const braking = s.brake > 0.1 && !this.landed;
+    if (braking) target = 0;
+    // STOP is a hard air-brake: full speed to a hover in about half a second
+    const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (braking ? 90 + 260 * s.brake : 14);
+    if (!this.landed) this.speed += Math.sign(target - this.speed) * Math.min(Math.abs(target - this.speed), rate * dt);
+    if (braking && !this.braked && this.speed > 18) {
+      // air-brake kick: a jolt, a hiss and puffs of air thrown out in front
+      this.shake = Math.max(this.shake, 0.35); sfx.hiss();
+      const f = this.forward();
+      for (let i = 0; i < 10; i++) this.wfx.smoke.emit(this.pos.clone().addScaledVector(f, 1.2 * this.scale), f.clone().multiplyScalar(this.speed * 0.5).add(new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8)), { size: 0.8 * this.scale, grow: 2.5 * this.scale, life: 0.7, alpha: 0.35, spread: 2 });
+      this.word('SCREECH!', this.pos.clone().addScaledVector(f, 5).add(new THREE.Vector3(0, 1.5 * this.scale, 0)), { size: 38, fill: '#ffffff', burst: '#ff5a2a' });
+    }
+    this.braked = braking;
     // sonic boom: one boom each time you break through the boom speed; it re-arms only once you
     // have slowed well below it (not just when boost flickers off)
     const boomSpeed = P.topSpeed * P.boostMult * 0.93;
@@ -552,8 +568,16 @@ export class Pilot {
       if (gy < 0.2 && this.pos.y < 15 * this.scale) this.wfx.sprayRing(this.pos, 1.3);
       this.word('SONIC BOOM!', this.pos.clone().addScaledVector(this.forward(), 6), { size: 50, fill: '#ffffff', burst: '#40f2ff' }, true);
     }
+    // --- take off from the ground with FLY
+    this.liftT -= dt; this.justLanded = false;
+    if (this.landed && s.thrust > 0.1) {
+      this.landed = false; this.liftT = 0.9; this.walkV = 0;
+      this.vel.y = 9 * this.scale; this.speed = 3; this.pos.y += 0.1; this.pitch = 0.5;
+      sfx.whoosh(); this.word('LIFT OFF!', this.pos.clone().add(new THREE.Vector3(0, 2.5 * this.scale, 0)), { size: 40, fill: '#ffd23a', burst: '#1fd8ff' }, true);
+    }
     // --- steering
     const flying = this.speed > 7;
+    if (this.landed) this.walkStep(dt); else {
     const turn = P.turnRate * (flying ? 1 : 1.6) * (this.boosting ? 0.8 : 1);
     this.yaw -= s.lx * turn * dt;
     let vy = 0;
@@ -563,13 +587,19 @@ export class Pilot {
     } else {
       this.pitch += (0 - this.pitch) * (1 - Math.exp(-dt * 4));
       vy = s.ly * P.climb;
+      // FLY off: the suit sinks gently down to land (over the sea it skims just above the water);
+      // STOP held close to the ground lands too
+      const gH = this.world.groundAt(this.pos.x, this.pos.z);
+      const low = this.pos.y - Math.max(gH, 0) < 6 * this.scale;
+      if (s.ly <= 0.1 && this.liftT <= 0 && (s.thrust < 0.1 || (s.brake > 0.1 && low && gH > 0.3))) vy = Math.min(vy, (low ? -4 : -7) * this.scale);
+      if (this.liftT > 0) vy = Math.max(vy, 6 * this.scale);
     }
     // --- move
     this.forward(tmpV);
     const desired = tmpV2.copy(tmpV).multiplyScalar(this.speed);
     desired.y += vy;
     if (!flying && this.landed) desired.y = Math.max(0, desired.y);
-    this.vel.lerp(desired, 1 - Math.exp(-dt * 6));
+    this.vel.lerp(desired, 1 - Math.exp(-dt * (s.brake > 0.1 ? 16 : 6)));
     // barrel roll: a quick sideways dodge while the suit spins once around
     if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
     this.rollCd -= dt;
@@ -583,6 +613,7 @@ export class Pilot {
       if (u >= 1) { this.rollT = -1; this.rollA = 0; }
     }
     this.pos.addScaledVector(this.vel, dt);
+    }
     // world limits
     const ground = Math.max(this.world.groundAt(this.pos.x, this.pos.z), 0);
     const minY = ground + 1.05 * this.scale;
@@ -594,9 +625,21 @@ export class Pilot {
       if (this.pitch < 0) this.pitch *= 0.5;
     }
     const wasLanded = this.landed;
-    this.landed = (this.pos.y <= minY + 0.05 || this.onRoof) && this.speed < 3 && s.ly <= 0;
+    // touch down on land or a roof when slow, low and not flying on (the sea is for hovering over)
+    if (!this.landed) {
+      const onGround = this.pos.y <= minY + 0.05 || this.onRoof;
+      const solid = this.onRoof || this.world.groundAt(this.pos.x, this.pos.z) > 0.3;
+      this.landed = onGround && solid && this.speed < 4 && s.ly <= 0.1 && this.liftT <= 0 && (s.thrust < 0.1 || s.brake > 0.1);
+    }
     if (!this.landed) this.airT += dt;
-    if (this.landed && !wasLanded) { if (this.airT > 2) sfx.clunk(0.5); if (this.airT > 2) this.word('THUD!', this.pos.clone().add(new THREE.Vector3(0, -0.6, 0)), { size: 36, fill: '#ffb347' }); this.airT = 0; }
+    if (this.landed && !wasLanded) {
+      this.justLanded = true; this.speed = 0; this.walkV = 0; this.vel.set(0, 0, 0); this.pitch = 0; this.rollT = -1; this.rollA = 0;
+      sfx.clunk(0.5); this.shake = Math.max(this.shake, 0.3);
+      this.word(this.airT > 2 ? 'TOUCHDOWN!' : 'THUD!', this.pos.clone().add(new THREE.Vector3(0, 2.2 * this.scale, 0)), { size: 38, fill: '#ffb347' }, true);
+      const gy = this.pos.y - 1.05 * this.scale;
+      for (let i = 0; i < 14; i++) { const a = (i / 14) * Math.PI * 2; this.dust.emit(new THREE.Vector3(this.pos.x + Math.cos(a) * 0.6, gy + 0.2, this.pos.z + Math.sin(a) * 0.6), new THREE.Vector3(Math.cos(a) * 7, 1, Math.sin(a) * 7), 0.7, new THREE.Color('#d8c9a0'), 1.4, 2.5, -0.5); }
+      this.airT = 0;
+    }
     if (this.pos.y > 700) this.pos.y = 700;
     const r = Math.hypot(this.pos.x, this.pos.z);
     if (r > 860) {
@@ -607,11 +650,11 @@ export class Pilot {
     }
     this.rams();
     // --- body orientation
-    const flyAmt = Math.min(1, Math.max(0, (this.speed - 4) / 10));
-    this.tilt += (flyAmt - this.tilt) * (1 - Math.exp(-dt * 5));
-    const bankTarget = flying ? -s.lx * 0.9 : -s.lx * 0.25;
+    const flyAmt = this.landed ? 0 : Math.min(1, Math.max(0, (this.speed - 4) / 10));
+    this.tilt += (flyAmt - this.tilt) * (1 - Math.exp(-dt * (this.landed ? 8 : 5)));
+    const bankTarget = this.landed ? 0 : flying ? -s.lx * 0.9 : -s.lx * 0.25;
     this.bank += (bankTarget - this.bank) * (1 - Math.exp(-dt * 5));
-    const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.speed * 0.02);
+    const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.landed ? this.walkV / this.scale * 0.025 : this.speed * 0.02);
     const q = this.suit.root.quaternion;
     q.setFromAxisAngle(UP, this.yaw);
     q.multiply(tmpQ.setFromAxisAngle(new THREE.Vector3(1, 0, 0), tiltAng));
@@ -621,12 +664,14 @@ export class Pilot {
     // keep the suit's middle at pos (root origin is at the feet)
     const mid = new THREE.Vector3(0, 1.0 * this.scale, 0).applyQuaternion(q);
     this.suit.root.position.copy(this.pos).sub(mid);
-    this.suit.root.position.y += (1 - this.tilt) * Math.sin(this.t * 2.2) * 0.06;
+    if (this.landed) this.suit.root.position.y += Math.abs(Math.sin(this.walkPh)) * Math.min(1, Math.abs(this.walkV) / (4 * this.scale)) * 0.05 * this.scale;
+    else this.suit.root.position.y += (1 - this.tilt) * Math.sin(this.t * 2.2) * 0.06;
     // pose
-    let pose: Pose = this.landed ? POSES.stand : this.tilt > 0.5 ? POSES.fly : POSES.hover;
-    if (this.firingT > 0 && !this.landed) pose = { ...pose, ...POSES.punch2 };
-    else if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets' || this.megaT >= 0)) pose = { ...pose, ...POSES.punch };
-    this.suit.setPose(pose);
+    let pose: Pose = this.landed ? this.walkPose() : this.tilt > 0.5 ? POSES.fly : POSES.hover;
+    const upright = this.tilt < 0.5;
+    if (this.firingT > 0) pose = { ...pose, ...(upright ? POSES.aim2 : POSES.punch2) };
+    else if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets' || this.megaT >= 0)) pose = { ...pose, ...(upright ? POSES.aim : POSES.punch) };
+    this.suit.setPose(pose, this.landed ? 22 : 8);
     this.suit.setFlames(this.landed ? 0 : Math.max(0.25, thrust, this.tilt * 0.5), this.boosting, this.t, dt);
     // blaster recoil: each gun jolts back along the arm when it fires
     for (let i = 0; i < 2; i++) {
@@ -848,6 +893,57 @@ export class Pilot {
       this.heat[3].set(0.5, 0.52, 0.25 + u * 0.7, (1 - u) * 2.6);
     }
     this.dust.update(dt); this.wisps.update(dt);
+  }
+
+  /** on the ground: the stick walks forward and back (BOOST runs) and turns */
+  private walkStep(dt: number) {
+    const s = input.state, sc = this.scale;
+    const run = s.boost;
+    const max = (run ? 10 : 4.5) * sc;
+    const want = s.ly > 0.1 ? s.ly * max : s.ly < -0.1 ? s.ly * max * 0.45 : 0;
+    this.walkV += (want - this.walkV) * (1 - Math.exp(-dt * 7));
+    this.yaw -= s.lx * (run ? 1.8 : 2.4) * dt;
+    if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
+    this.pitch = 0; this.speed = Math.abs(this.walkV);
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const nx = this.pos.x + fx * this.walkV * dt, nz = this.pos.z + fz * this.walkV * dt;
+    // stop at the water's edge (FLY to cross the sea)
+    if (this.onRoof || this.world.groundAt(nx, nz) > 0.3) { this.pos.x = nx; this.pos.z = nz; }
+    else this.walkV *= 0.5;
+    this.vel.set(fx * this.walkV, 0, fz * this.walkV);
+    // stay on the ground: drop down slopes and steps, the clamp below lifts up them
+    this.pos.y -= 9 * dt;
+    // footsteps: a clank and a little dust on each step
+    const prev = this.walkPh;
+    this.walkPh += dt * (Math.abs(this.walkV) / sc) * (run ? 1.5 : 1.9) * Math.sign(this.walkV || 1);
+    if (Math.abs(this.walkV) > 0.5 * sc && Math.floor(prev / Math.PI) !== Math.floor(this.walkPh / Math.PI)) {
+      const heavy = this.suit.current.legs === 'tank' || sc > 1.2 ? 1.4 : 1;
+      sfx.step(heavy);
+      if (run) this.shake = Math.max(this.shake, 0.08 * heavy);
+      const side = Math.floor(this.walkPh / Math.PI) % 2 ? 1 : -1;
+      const foot = this.suit.joints[side > 0 ? 'foot_L' : 'foot_R'].getWorldPosition(new THREE.Vector3());
+      for (let i = 0; i < 4; i++) this.dust.emit(foot, new THREE.Vector3((Math.random() - 0.5) * 3, 0.6 + Math.random(), (Math.random() - 0.5) * 3), 0.6, new THREE.Color('#d8c9a0'), 0.8 * sc, 2, -0.3);
+    }
+    if (Math.abs(this.walkV) < 0.2 * sc) this.walkPh += (Math.round(this.walkPh / Math.PI) * Math.PI - this.walkPh) * (1 - Math.exp(-dt * 6));
+  }
+
+  /** a walk or run cycle built from the stride phase */
+  private walkPose(): Pose {
+    const k = Math.min(1, Math.abs(this.walkV) / (4.5 * this.scale));
+    const runK = Math.max(0, Math.min(1, (Math.abs(this.walkV) / this.scale - 4.5) / 5));
+    if (k < 0.05) return POSES.stand;
+    const sn = Math.sin(this.walkPh), cs = Math.cos(this.walkPh);
+    const A = (0.3 + 0.3 * runK) * k, arm = (0.35 + 0.35 * runK) * k;
+    return {
+      torso: { x: 0.06 * k + 0.16 * runK, y: sn * 0.08 * k },
+      head: { x: -0.05 * k - 0.12 * runK },
+      thigh_L: { x: -A * sn, z: 0.03 }, thigh_R: { x: A * sn, z: -0.03 },
+      shin_L: { x: 0.08 + (0.7 + 0.5 * runK) * k * Math.max(0, cs) }, shin_R: { x: 0.08 + (0.7 + 0.5 * runK) * k * Math.max(0, -cs) },
+      foot_L: { x: -0.15 * k * Math.max(0, cs) }, foot_R: { x: -0.15 * k * Math.max(0, -cs) },
+      upperarm_L: { x: arm * sn, z: 0.14 }, upperarm_R: { x: -arm * sn, z: -0.14 },
+      forearm_L: { x: -0.3 - 0.6 * runK }, forearm_R: { x: -0.3 - 0.6 * runK },
+      wing_L: { z: -0.5 }, wing_R: { z: 0.5 },
+    };
   }
 
   /** a ring of energy bursting out behind the suit */

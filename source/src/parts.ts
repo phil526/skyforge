@@ -59,7 +59,7 @@ export const SLOTS: Slot[] = [
     { id: 'afterburner', name: 'Afterburner', blurb: 'Extra boost tanks.', stats: { boost: 2 } },
   ] },
   { id: 'paint', name: 'Paint', icon: '🎨', options: [
-    { id: 'skyforge', name: 'Skyforge red', blurb: 'Red, white and orange.' },
+    { id: 'skyforge', name: 'Rocket red', blurb: 'Red, white and orange.' },
     { id: 'stealth', name: 'Stealth', blurb: 'Graphite and black with cyan glow.' },
     { id: 'ocean', name: 'Ocean blue', blurb: 'Blue, white and orange.' },
     { id: 'jungle', name: 'Jungle', blurb: 'Green and sand with lime glow.' },
@@ -84,7 +84,7 @@ export type Loadout = Record<SlotId, string>;
 
 export interface Preset { id: string; name: string; tag: string; loadout: Loadout; scale?: number }
 export const PRESETS: Preset[] = [
-  { id: 'mk1', name: 'MK1', tag: 'Skyforge', loadout: { helmet: 'falcon', chest: 'vanguard', arms: 'standard', legs: 'runner', boots: 'hover', pack: 'twinjets', weapon: 'none', gadget: 'none', paint: 'skyforge' } },
+  { id: 'mk1', name: 'MK1', tag: 'Rocket', loadout: { helmet: 'falcon', chest: 'vanguard', arms: 'standard', legs: 'runner', boots: 'hover', pack: 'twinjets', weapon: 'none', gadget: 'none', paint: 'skyforge' } },
   { id: 'mk2', name: 'MK2', tag: 'Stealth', loadout: { helmet: 'titan', chest: 'swift', arms: 'standard', legs: 'runner', boots: 'mag', pack: 'twinjets', weapon: 'laser', gadget: 'none', paint: 'stealth' } },
   { id: 'mk3', name: 'MK3', tag: 'Striker', loadout: { helmet: 'falcon', chest: 'swift', arms: 'fins', legs: 'striker', boots: 'jet', pack: 'twinjets', weapon: 'rockets', gadget: 'none', paint: 'skyforge' } },
   { id: 'mk4', name: 'MK4', tag: 'Aerial', loadout: { helmet: 'falcon', chest: 'swift', arms: 'fins', legs: 'runner', boots: 'hover', pack: 'wings', weapon: 'missiles', gadget: 'none', paint: 'skyforge' } },
