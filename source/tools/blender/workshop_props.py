@@ -537,6 +537,32 @@ def rivet():
     finish('ws_rivet_arm', p)
 
 
+# ============================================================================== flight weapons
+def weapons():
+    # wrist blaster, strapped on a forearm; barrel points along game +Z, muzzle at z 0.2 (extras)
+    p = [B('wb_body', (0.085, 0.075, 0.2), (0, 0, 0), 'white', bevel=0.018),
+         B('wb_top', (0.05, 0.03, 0.15), (0, 0.045, -0.01), 'red', bevel=0.01),
+         B('wb_stripe', (0.088, 0.02, 0.05), (0, -0.01, 0.06), 'orange'),
+         CY('wb_barrel', 0.022, 0.022, 0.09, (0, 0, 0.13), 'dsteel', axis='z', verts=10),
+         TOR('wb_ring', 0.026, 0.008, (0, 0, 0.175), 'glow', axis='z', maj=12, mn=4),
+         B('wb_cell', (0.03, 0.03, 0.06), (0.046, 0.0, -0.05), 'glow'),
+         B('wb_strap1', (0.11, 0.02, 0.025), (0, -0.045, -0.06), 'black'),
+         B('wb_strap2', (0.11, 0.02, 0.025), (0, -0.045, 0.04), 'black')]
+    finish('ws_blaster', p, muzzle=[0, 0, 0.2])
+    # homing missile: nose along game +Z, length 0.8
+    p = [CY('ms_body', 0.06, 0.06, 0.5, (0, 0, 0), 'white', axis='z', verts=12),
+         SPH('ms_nose', (0.06, 0.06, 0.16), (0, 0, 0.25), 'orange', segs=12, rings=8),
+         CY('ms_band', 0.062, 0.062, 0.05, (0, 0, 0.12), 'red', axis='z', verts=12),
+         CY('ms_tail', 0.055, 0.045, 0.08, (0, 0, -0.29), 'dsteel', axis='z', verts=12),
+         SPH('ms_glow', (0.04, 0.04, 0.03), (0, 0, -0.335), 'glow', segs=8, rings=6)]
+    for k in range(4):
+        a = k * PI / 2 + PI / 4
+        fin = B(f'ms_fin{k}', (0.012, 0.11, 0.13), (math.cos(a) * 0.08, math.sin(a) * 0.08, -0.2), 'red', rz=-a + PI / 2)
+        p.append(fin)
+        p.append(B(f'ms_cfin{k}', (0.008, 0.05, 0.05), (math.cos(a) * 0.07, math.sin(a) * 0.07, 0.08), 'dsteel', rz=-a + PI / 2))
+    finish('ws_missile', p)
+
+
 # ============================================================================== drone
 def drone():
     p = [SPH('dr_body', (0.17, 0.08, 0.2), (0, 0, 0), 'white', segs=16, rings=10),
@@ -798,7 +824,7 @@ def lamp():
 
 
 for fn in (shell, rig, door, arm, rivet, drone, crane, bench, chest, welder, console, wallscreen, crate, rack,
-           feeder, holo, dock, bay, vent, lamp):
+           feeder, holo, dock, bay, vent, lamp, weapons):
     fn()
     print('built', fn.__name__)
 

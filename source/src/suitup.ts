@@ -356,7 +356,7 @@ export class SuitUp {
 
     // ---------------- B7: inside the helmet - HUD boots up (14.2 - 17.4)
     const hudT = T;
-    const wname = lo.weapon === 'none' ? 'NO WEAPON . FISTS READY' : optionOf('weapon', lo.weapon).name.toUpperCase() + ' . READY';
+    const wname = lo.weapon === 'none' ? 'WRIST BLASTERS . READY' : optionOf('weapon', lo.weapon).name.toUpperCase() + ' . READY';
     const gname = lo.gadget === 'none' ? 'NO GADGET FITTED' : optionOf('gadget', lo.gadget).name.toUpperCase() + ' . ONLINE';
     const lines = ['SKYFORGE OS 7.0', 'ARMOUR PLATES ........ LOCKED', 'THRUSTERS ............ ONLINE', wname, gname, 'POWER CORE ........... 100%', 'ALL SYSTEMS ONLINE'];
     this.at(hudT, () => {
@@ -592,7 +592,7 @@ export class SuitUp {
     const pw = Math.min(W * 0.3, H * 0.62), ph = pw * 1.15;
     const gap = Math.max(10, W * 0.02);
     const x0 = (W - pw * 3 - gap * 2) / 2;
-    const wLabel = this.lo.weapon !== 'none' ? 'WEAPON: ARMED' : 'FISTS: READY';
+    const wLabel = this.lo.weapon !== 'none' ? 'WEAPON: ARMED' : 'BLASTERS: READY';
     const gLabel = this.lo.gadget !== 'none' ? 'GADGET: ONLINE' : 'BOOTS: PRIMED';
     const defs: [THREE.Vector3, THREE.Vector3, string][] = [
       [V(0.9, 1.75, -1.7), V(0, 1.35, -0.15), 'PACK: LOCKED'],
