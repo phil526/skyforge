@@ -408,6 +408,31 @@ class Sfx {
     this.tone('sawtooth', 2400, 300, t, 0.003, 0.12, 0.25, o);
     this.tone('square', 1200, 150, t, 0.003, 0.05, 0.3, o);
   }
+  /** wrist blaster shot: a short bright "pew", panned to the arm that fired */
+  pew(side = 0) {
+    const ctx = this.ctx; if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = this.out(0.05);
+    let dest: AudioNode = o;
+    if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = side * 0.35; p.connect(o); dest = p; }
+    const f = 1700 + Math.random() * 300;
+    this.tone('square', f, 380, t, 0.002, 0.045, 0.085, dest);
+    this.tone('sine', f * 0.5, 160, t, 0.002, 0.08, 0.09, dest);
+    this.noiseHit('highpass', 3000, 1500, t, 0.001, 0.05, 0.03, dest);
+  }
+  /** lock-on beep, rising a little with each target */
+  lockBeep(n = 0) {
+    if (!this.ctx) return; const t = this.ctx.currentTime;
+    const f = 1250 + n * 140;
+    this.tone('square', f, f, t, 0.002, 0.04, 0.05, this.out(0));
+    this.tone('sine', f * 2, f * 2, t, 0.002, 0.03, 0.04, this.out(0));
+  }
+  /** rising whine while the big laser charges */
+  chargeUp(dur = 0.35) {
+    if (!this.ctx) return; const t = this.ctx.currentTime; const o = this.out(0.2);
+    this.tone('sawtooth', 220, 1900, t, dur * 0.9, 0.05, 0.08, o);
+    this.tone('sine', 440, 3200, t, dur * 0.9, 0.06, 0.06, o);
+  }
   pop() { if (!this.ctx) return; if (this.playAny(['pop1', 'pop2'], { vol: 0.75, rate: 0.85 + Math.random() * 0.35 })) return; const t = this.ctx.currentTime; const o = this.out(0.2); this.noiseHit('bandpass', 1500, 600, t, 0.001, 0.5, 0.12, o, 1.5); this.tone('sine', 700, 200, t, 0.002, 0.15, 0.12, o); }
 
   private noiseSrc(loop = false) {

@@ -327,7 +327,7 @@ export class Mission {
       if (this.id === 'range') {
         target = best;
         p.speedCap = bd < 45 ? Math.max(14, Math.min(26, bd * 0.7)) : Infinity;
-        hint = p.weapon === 'none' ? 'Fly into the balloons to pop them' : 'Aim at a target and press FIRE';
+        hint = 'Aim at a target and press FIRE (or fly into balloons)';
         if (this.count >= this.total && !this.done) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
       } else {
         target = null;

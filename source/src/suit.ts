@@ -147,16 +147,20 @@ function makeMats(sweepY: { value: number }): SuitMats {
 const flameVS = `varying float vA; varying float vF; varying vec3 vL;
   void main(){ vA = uv.y; vL = position; vec4 mv = modelViewMatrix * vec4(position, 1.0);
     vF = abs(dot(normalize(normalMatrix * normal), normalize(-mv.xyz))); gl_Position = projectionMatrix * mv; }`;
-const flameFS = `uniform vec3 uCol; uniform float uTime; uniform float uCore; varying float vA; varying float vF; varying vec3 vL;
+const flameFS = `uniform vec3 uCol; uniform float uTime; uniform float uCore; uniform float uHot; varying float vA; varying float vF; varying vec3 vL;
   void main(){
     float flick = 0.82 + 0.18 * sin(vA * 26.0 - uTime * 46.0 + vL.x * 40.0);
     float a = pow(1.0 - vA, 1.4) * smoothstep(0.05, 0.7, vF) * flick;
-    vec3 c = mix(uCol, vec3(2.0, 2.0, 2.1), uCore * (1.0 - vA));
+    // boost turns the plume hot white-blue, with bright bands (shock diamonds) running down it
+    float band = uHot * 0.35 * pow(0.5 + 0.5 * sin(vA * 34.0 - uTime * 8.0), 6.0) * (1.0 - vA);
+    vec3 col = mix(uCol, vec3(1.6, 1.8, 2.4), uHot * 0.65);
+    vec3 c = mix(col, vec3(2.0, 2.0, 2.1), uCore * (1.0 - vA)) + vec3(band);
+    a = min(1.0, a + band);
     gl_FragColor = vec4(c * a, a);
   }`;
 function flameMaterial(core: number) {
   return new THREE.ShaderMaterial({
-    uniforms: { uCol: { value: new THREE.Color('#40e8ff').multiplyScalar(FLAME_HDR) }, uTime: suitTime, uCore: { value: core } },
+    uniforms: { uCol: { value: new THREE.Color('#40e8ff').multiplyScalar(FLAME_HDR) }, uTime: suitTime, uCore: { value: core }, uHot: { value: 0 } },
     vertexShader: flameVS, fragmentShader: flameFS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   });
 }
@@ -214,6 +218,9 @@ export const POSES: Record<string, Pose> = {
   },
   punch: { // fly variant with the right arm forward (firing)
     upperarm_R: { x: -2.9, z: -0.05 }, forearm_R: { x: 0 },
+  },
+  punch2: { // both arms forward (firing the wrist blasters)
+    upperarm_R: { x: -2.9, z: -0.12 }, forearm_R: { x: 0 }, upperarm_L: { x: -2.9, z: 0.12 }, forearm_L: { x: 0 },
   },
 };
 
@@ -384,9 +391,10 @@ export class Suit {
     const nozzle = new THREE.Mesh(new THREE.SphereGeometry(rad * 0.75, 10, 6), this.mats.glow);
     g.add(outer, mid, core, nozzle);
     const dia = new THREE.Group();
-    for (let i = 0; i < 3; i++) {
-      const d = new THREE.Mesh(new THREE.SphereGeometry(rad * (0.5 - i * 0.1), 8, 6), this.diamondMat);
-      d.scale.set(1, 0.6, 1); d.position.y = -len * (0.22 + i * 0.2);
+    for (let i = 0; i < 5; i++) {
+      const d = new THREE.Mesh(new THREE.SphereGeometry(rad * (0.52 - i * 0.07), 8, 6), this.diamondMat);
+      d.scale.set(1, 0.55, 1); d.position.y = -len * (0.18 + i * 0.15);
+      d.userData.y0 = d.position.y; d.userData.i = i;
       dia.add(d);
     }
     dia.visible = false;
@@ -417,14 +425,29 @@ export class Suit {
   }
 
   /** thrust 0..1, boost adds length. */
-  setFlames(thrust: number, boost: boolean, t: number) {
+  private hot = 0;
+  setFlames(thrust: number, boost: boolean, t: number, dt = 1 / 60) {
+    // the hot white-blue colour fades in and out rather than snapping
+    this.hot += ((boost ? 1 : 0) - this.hot) * (1 - Math.exp(-dt * (boost ? 8 : 3)));
+    this.flameMat.uniforms.uHot.value = this.hot; this.flameCore.uniforms.uHot.value = this.hot;
+    const showDia = boost || thrust > 0.75;
+    this.diamondMat.opacity = 0.5 + this.hot * 0.4;
     for (let i = 0; i < this.flames.length; i++) {
       const f = this.flames[i];
       f.visible = thrust > 0.02;
       const flick = 0.85 + Math.sin(t * 50 + i * 1.7) * 0.1 + Math.random() * 0.08;
       const L = (0.35 + thrust * 0.9 + (boost ? 1.2 : 0)) * flick;
       f.scale.set(1 + (boost ? 0.35 : 0), L, 1 + (boost ? 0.35 : 0));
-      (f.userData.dia as THREE.Object3D).visible = boost;
+      const dia = f.userData.dia as THREE.Object3D;
+      dia.visible = showDia;
+      if (showDia) for (const d of dia.children) {
+        // each diamond pulses and drifts a little, so the chain shimmers
+        const k = d.userData.i as number;
+        const pulse = 0.75 + 0.35 * Math.sin(t * 38 - k * 1.3 + i);
+        d.scale.set(pulse * (boost ? 1 : 0.7), 0.55 * pulse, pulse * (boost ? 1 : 0.7));
+        d.position.y = (d.userData.y0 as number) * (1 + 0.04 * Math.sin(t * 21 + k));
+        d.visible = boost || k < 3;
+      }
     }
   }
 

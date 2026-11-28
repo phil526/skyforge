@@ -159,7 +159,7 @@ function renderStats() {
     html += `<div class="stat"><span>${STAT_NAMES[k]}</span><div class="bar">${bars}</div><span class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '+' + d : d < 0 ? d : ''}</span></div>`;
   }
   const kmh = Math.round(fp.topSpeed * fp.boostMult * 3.6 * 2.2);
-  const wname = loadout.weapon === 'none' ? 'No weapon' : optionOf('weapon', loadout.weapon).name;
+  const wname = loadout.weapon === 'none' ? 'Wrist blasters' : 'Wrist blasters + ' + optionOf('weapon', loadout.weapon).name;
   html += `<div class="facts">Top boost ${kmh} km/h<br>Carries ${fp.carry} ${fp.carry > 1 ? 'people' : 'person'}<br>${wname}</div>`;
   statsEl.innerHTML = html;
   if (ws) ws.info = { name: (cur0() ? `${cur0()!.name} ${cur0()!.tag}` : `${PLAYER}'s MK7`).toUpperCase(), stats: (Object.keys(STAT_NAMES) as StatKey[]).map((k) => [STAT_NAMES[k].toUpperCase(), st[k]] as [string, number]) };
@@ -458,6 +458,22 @@ function drawMap() {
     g.fillStyle = mk.c; g.strokeStyle = '#14161c'; g.lineWidth = 2 * dpr;
     g.beginPath(); g.arc(dx, dz, 5 * dpr, 0, Math.PI * 2); g.fill(); g.stroke();
   }
+  // targets the missiles have locked on to: orange brackets
+  for (const t of pilot.wfx.locked) {
+    let dx = (t.obj.position.x - px) * k, dz = (t.obj.position.z - pz) * k;
+    const d = Math.hypot(dx, dz), lim = W / 2 - 8 * dpr;
+    if (d > lim) { dx *= lim / d; dz *= lim / d; }
+    const r = 7 * dpr, c = 3.5 * dpr;
+    g.lineWidth = 4.5 * dpr; g.strokeStyle = '#14161c';
+    for (let pass = 0; pass < 2; pass++) {
+      g.beginPath();
+      for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        g.moveTo(dx + sx * r, dz + sy * (r - c)); g.lineTo(dx + sx * r, dz + sy * r); g.lineTo(dx + sx * (r - c), dz + sy * r);
+      }
+      g.stroke();
+      g.lineWidth = 2.2 * dpr; g.strokeStyle = '#ff7a1a';
+    }
+  }
   g.restore();
   // player arrow (always pointing up)
   g.save(); g.translate(W / 2, W / 2);
@@ -522,7 +538,6 @@ function showTouch(on: boolean) {
   input.touch.active = t;
   if (!t) { input.touch.lx = input.touch.ly = input.touch.rx = input.touch.ry = 0; input.touch.boost = input.touch.fire = input.touch.brake = false; }
   gauge.classList.toggle('touchmode', t);
-  tbFire.classList.toggle('hide', loadout.weapon === 'none');
 }
 
 
@@ -683,9 +698,9 @@ function enterWorkshop() {
 }
 
 function updateFlightHints() {
-  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + (loadout.weapon !== 'none' ? padHint('X', 'x', 'fire') : '') + padHint('LT', '', 'brake') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'camera') + padHint('☰', '', 'pause');
+  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + padHint('X', 'x', 'fire') + padHint('LT', '', 'brake') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'camera') + padHint('☰', '', 'pause');
   else if (isTouch) flightHints.innerHTML = '';
-  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + (loadout.weapon !== 'none' ? padHint('F', '', 'fire') : '') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
+  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + padHint('F', '', 'fire') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
 }
 
 // ------------------------------------------------------------------ resize / loop
@@ -826,6 +841,7 @@ function step(dt: number) {
     for (let i = 0; i < 4; i++) fx.heat[i].copy(pilot.heat[i]);
     fx.sunWorld = world.env.sunDir; fx.glare = ep.glare; fx.sunCol.set(ep.sunCol);
     fx.bloom = ep.bloom; fx.bloomT = 1.35;
+    if (pilot) { fx.flash = Math.max(fx.flash, pilot.flashReq); pilot.flashReq = 0; }
     fx.flash = Math.max(0, fx.flash - dt * 2.5);
     draw(flightScene, flightCam, fx);
   }
@@ -883,6 +899,16 @@ async function boot() {
         if (cine) cine.render(renderer, (sc, cam) => draw(sc, cam, cineFx));
       },
       unfreeze() { simulating = false; },
+      /** draw one frame and hold the game still (for screenshots) */
+      freeze() { simulating = true; step(1e-4); },
+      /** draw the flight scene from a chosen camera spot (test close-ups); call unfreeze() after */
+      peek(px: number, py: number, pz: number, tx: number, ty: number, tz: number) {
+        simulating = true;
+        const keep = flightCam.position.clone(), q = flightCam.quaternion.clone();
+        flightCam.position.set(px, py, pz); flightCam.lookAt(tx, ty, tz); flightCam.updateMatrixWorld();
+        draw(flightScene, flightCam, fx);
+        flightCam.position.copy(keep); flightCam.quaternion.copy(q);
+      },
       /** run the game for `secs` of game time without drawing; bot() is called before each step */
       sim(secs: number, bot?: () => void) {
         simulating = true; renderer.render = () => {};

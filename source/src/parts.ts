@@ -46,7 +46,7 @@ export const SLOTS: Slot[] = [
     { id: 'wings', name: 'Sky wings', blurb: 'Folding wings open when you fly.', stats: { agility: 3 } },
   ] },
   { id: 'weapon', name: 'Weapons', icon: '🎯', options: [
-    { id: 'none', name: 'None', blurb: 'No weapon. You can still pop balloons by flying into them!' },
+    { id: 'none', name: 'None', blurb: 'No extra weapon. Your wrist blasters still fire, and you can pop balloons by flying into them!' },
     { id: 'laser', name: 'Laser cannon', blurb: 'Arm cannon. Quick cyan beams.', stats: { speed: -0 } },
     { id: 'rockets', name: 'Rocket launcher', blurb: 'Arm launcher. Fast rockets fly straight.', stats: { agility: -1 } },
     { id: 'missiles', name: 'Micro missile pod', blurb: 'Shoulder pod. Fires 3 homing missiles.', stats: { speed: -1 } },

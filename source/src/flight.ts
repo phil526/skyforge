@@ -7,6 +7,11 @@ import { Particles, Shockwaves } from './fx';
 import { flightParams, Stats } from './parts';
 import { comicWordAt } from './comic';
 import { GLOW_HDR } from './suit';
+import { WeaponFx, Ribbon } from './weaponfx';
+import { wsProp } from './wsprops';
+
+const ORANGE = new THREE.Color('#ffb347'), SPARK = new THREE.Color('#ffd27a'), WATER = new THREE.Color('#e8f6ff');
+let boltGeo: THREE.BufferGeometry | null = null, boltCoreGeo: THREE.BufferGeometry | null = null;
 
 const vapourMat = () => new THREE.ShaderMaterial({
   uniforms: { k: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
@@ -35,7 +40,7 @@ export interface Target {
   update?(dt: number, t: number): void;
 }
 
-interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean }
+interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean; seed: number; age: number }
 
 const ROLL_TIME = 0.6;
 /** special attacks every suit has: a homing-missile volley and the big chest laser (seconds) */
@@ -108,6 +113,21 @@ export class Pilot {
   altitude = 0; overSea = true;
   private airT = 0;
   private wordCd = 0;
+  // ---- weapon and boost effects
+  wfx: WeaponFx;
+  /** the Blender wrist blasters on both forearms (the regular gun every suit has) */
+  private blasters: THREE.Object3D[] = [];
+  private blastCd = 0; private blastSide = 0; private pewCd = 0; private firingT = 0;
+  private recoil = [0, 0];
+  private boltMat: THREE.MeshBasicMaterial; private boltCoreMat: THREE.MeshBasicMaterial;
+  /** white screen flash the picture pass should show (main.ts takes it) */
+  flashReq = 0;
+  private wobbleT = 0; private kickT = 0; private kickRing = -1;
+  private ribbons: Ribbon[] = [];
+  private glowBase = new THREE.Color(); private glowPushed = false;
+  private beeps: { t: number; n: number }[] = [];
+  private megaEnd = new THREE.Vector3(); private megaFrom = new THREE.Vector3();
+  private boomSfxCd = 0;
   /** 0..1 strength of speed lines */
   get fxSpeed() { return Math.min(1, Math.max(0, (this.speed01 - 0.45) / 0.55) * 0.75 + (this.boosting ? 0.35 : 0)); }
 
@@ -129,6 +149,24 @@ export class Pilot {
     scene.add(this.dust.points, this.wisps.points, this.glowLight, this.glowDisc, this.streaks);
     this.shieldMesh = new THREE.Mesh(new THREE.SphereGeometry(1.5 * scale, 20, 14), new THREE.MeshBasicMaterial({ color: '#40f2ff', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, wireframe: true }));
     scene.add(this.shieldMesh);
+    this.wfx = new WeaponFx(scene, scale);
+    const gc = suit.mats.glow.color.clone().multiplyScalar(1 / GLOW_HDR);
+    this.boltMat = new THREE.MeshBasicMaterial({ color: gc.clone().multiplyScalar(1.6), transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.boltCoreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.6, 1.6), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    // wrist blasters, strapped to the outside of each forearm, barrel along the arm past the fist
+    const heavy = suit.current.arms === 'heavy';
+    for (const [side, sx] of [['L', 1], ['R', -1]] as [string, number][]) {
+      const b = wsProp('ws_blaster');
+      b.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -sx), new THREE.Vector3(sx, 0, 0), new THREE.Vector3(0, -1, 0)));
+      b.position.set(sx * (heavy ? 0.13 : 0.098), -0.19, heavy ? 0.0 : 0.005);
+      b.userData.base = b.position.clone();
+      b.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+      suit.joints['forearm_' + side].add(b);
+      this.blasters.push(b);
+    }
+    // light trails from both hands and both feet while boosting
+    const tc = gc.clone().lerp(new THREE.Color(1, 1, 1), 0.45).multiplyScalar(1.4);
+    for (let i = 0; i < 4; i++) { const r = new Ribbon(22, (i < 2 ? 0.07 : 0.09) * scale, tc, 0.2); this.ribbons.push(r); scene.add(r.mesh); }
   }
 
   spawn(p: THREE.Vector3, yaw: number) {
@@ -149,9 +187,32 @@ export class Pilot {
   get kmh() { return Math.round(this.speed * 3.6 * 2.2); }
 
   fire(press: boolean) {
-    if (!press || this.weapon === 'none' || this.fireCd > 0) return;
-    const muzzle = this.suit.muzzleObj.getWorldPosition(new THREE.Vector3());
+    if (!press || this.landed) return;
     const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
+    this.firingT = 0.35;
+    // wrist blasters: a bolt every 0.12 s, left and right in turn
+    if (this.blastCd <= 0) {
+      this.blastCd = 0.12;
+      const side = this.blastSide; this.blastSide ^= 1;
+      const b = this.blasters[side];
+      const mz = (b.userData.muzzle as number[] | undefined) || [0, 0, 0.2];
+      const muzzle = b.localToWorld(new THREE.Vector3(mz[0], mz[1], mz[2] + 0.02));
+      // a little help aiming: bolts bend towards a target close to straight ahead
+      const aim = this.pickTarget(muzzle, fwd, 1, 0.12, 220)[0];
+      const dir = aim ? aim.obj.position.clone().sub(muzzle).normalize() : fwd.clone();
+      this.launch('bolt', muzzle, dir.multiplyScalar(200 + this.speed));
+      this.wfx.flash(muzzle, this.boltMat.color, 1.3 * this.scale, 0.07);
+      // a hot spark kicks out of the side vent and drops away
+      const out = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw)).multiplyScalar(side ? 1 : -1);
+      const ev = out.multiplyScalar(5 + Math.random() * 3).add(new THREE.Vector3(0, 3 + Math.random() * 2, 0)).addScaledVector(this.vel, 0.85);
+      this.wfx.sparks.emit(muzzle, ev, 0.55, SPARK, 0.22 * this.scale, 0.6, 22);
+      this.recoil[side] = 1;
+      sfx.pew(side ? 1 : -1);
+      if (this.pewCd <= 0) { this.pewCd = 1.4; this.word('PEW-PEW!', muzzle.clone().addScaledVector(fwd, 7).add(new THREE.Vector3(0, 1.6 * this.scale, 0)), { size: 34, fill: '#bff9ff', burst: '#1fd8ff' }); }
+    }
+    // a weapon part adds its own special shot on top
+    if (this.weapon === 'none' || this.fireCd > 0) return;
+    const muzzle = this.suit.muzzleObj.getWorldPosition(new THREE.Vector3());
     const aim = this.pickTarget(muzzle, fwd, this.weapon === 'missiles' ? 3 : 1);
     this.punchT = 0.5;
     if (this.weapon === 'laser') {
@@ -210,22 +271,36 @@ export class Pilot {
     let obj: THREE.Object3D;
     if (kind === 'plasma') {
       obj = new THREE.Mesh(new THREE.SphereGeometry(0.7, 12, 8), new THREE.MeshBasicMaterial({ color: '#7dfcff', transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending }));
+    } else if (kind === 'bolt') {
+      // tracer bolt: a stretched glow in the suit's light colour with a white-hot core
+      if (!boltGeo) { boltGeo = new THREE.CylinderGeometry(0.16, 0.16, 5, 6, 1).rotateX(Math.PI / 2).translate(0, 0, -2); boltCoreGeo = new THREE.CylinderGeometry(0.06, 0.06, 4.4, 5, 1).rotateX(Math.PI / 2).translate(0, 0, -1.8); }
+      obj = new THREE.Mesh(boltGeo, this.boltMat);
+      obj.add(new THREE.Mesh(boltCoreGeo!, this.boltCoreMat));
+      obj.scale.setScalar(this.scale);
     } else {
+      // the finned missile built in Blender, with a glowing tail
       obj = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.7, 6), new THREE.MeshLambertMaterial({ color: '#eeeeee' }));
-      body.rotation.x = Math.PI / 2; obj.add(body);
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 6), new THREE.MeshLambertMaterial({ color: '#ff8514' }));
-      tip.rotation.x = Math.PI / 2; tip.position.z = 0.45; obj.add(tip);
+      const m = wsProp('ws_missile');
+      m.scale.setScalar(kind === 'missile' ? 1.3 : 1.05);
+      obj.add(m);
+      const g = this.wfx.glowSprite('#ffb347', 0.9);
+      g.position.z = -0.45 * (kind === 'missile' ? 1.3 : 1.05);
+      obj.add(g); obj.userData.glow = g;
+      obj.scale.setScalar(this.scale);
     }
     obj.position.copy(p);
+    if (kind !== 'plasma') obj.lookAt(tmpV.copy(p).add(v));
     this.scene.add(obj);
-    this.shots.push({ kind, obj, vel: v.clone(), life: kind === 'missile' ? 4 : 3, target, trail: true });
+    this.shots.push({ kind, obj, vel: v.clone(), life: kind === 'missile' ? 4 : kind === 'bolt' ? 0.9 : 3, target, trail: kind !== 'bolt', seed: Math.random() * 10, age: 0 });
   }
 
   private hit(t: Target) {
     if (!t.alive) return;
     t.alive = false;
     const p = t.obj.position;
+    // a white flash and a burst of sparks on every hit
+    this.wfx.flash(p, '#ffffff', t.radius * 2.6 + 2 * this.scale, 0.12);
+    this.wfx.sparks.burst(p, 16, 22 * this.scale, SPARK, 0.45 * this.scale, 0.45, 8);
     this.particles.burst(p, t.kind === 'balloon' ? 40 : 30, t.kind === 'balloon' ? 14 : 18, t.color, 1.2, 0.8, t.kind === 'balloon' ? 6 : 2);
     this.particles.burst(p, 16, 8, new THREE.Color('#ffffff'), 0.8, 0.4);
     this.waves.spawn(p.clone(), this.camera.quaternion, t.kind === 'balloon' ? '#ffffff' : '#ffb347', 6, 0.5);
@@ -283,12 +358,16 @@ export class Pilot {
 
   private vapour() {
     const sc = this.scale;
-    const g = new THREE.ConeGeometry(3.4 * sc, 6 * sc, 28, 1, true);
-    const m = new THREE.Mesh(g, vapourMat());
-    m.quaternion.setFromUnitVectors(UP, this.forward());
-    m.position.copy(this.pos).addScaledVector(this.forward(), -1.2 * sc);
-    this.scene.add(m);
-    this.vapours.push({ m, t: 0 });
+    // two nested cones: a big outer one that peels away behind and a tighter bright one
+    for (const [r, l, k] of [[4.6, 9, 1], [2.6, 5, 0.8]]) {
+      const g = new THREE.ConeGeometry(r * sc, l * sc, 32, 1, true);
+      const m = new THREE.Mesh(g, vapourMat());
+      m.quaternion.setFromUnitVectors(UP, this.forward());
+      m.position.copy(this.pos).addScaledVector(this.forward(), -1.6 * sc * k);
+      m.userData.k = k;
+      this.scene.add(m);
+      this.vapours.push({ m, t: 0 });
+    }
   }
 
   /** Barrel roll the way you are steering (or the way you last steered). */
@@ -312,13 +391,18 @@ export class Pilot {
     this.missileCd = MISSILE_CD;
     const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
     const aim = this.pickTarget(this.pos, fwd, 6, 0.9, 240);
+    // brackets snap onto each target in turn with a beep, then the missiles go
+    aim.forEach((t, i) => { this.wfx.lock(t, i * 0.06, 4.5); this.beeps.push({ t: i * 0.06, n: i }); });
+    const wait = aim.length ? 0.12 + aim.length * 0.06 : 0.05;
     for (let i = 0; i < 6; i++) {
       const side = i % 2 ? 1 : -1;
-      const dir = fwd.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.4 + Math.random() * 0.35, (Math.random() - 0.5) * 0.5)).normalize();
-      this.volley.push({ t: i * 0.08, dir, target: aim.length ? aim[i % aim.length] : undefined, side });
+      // fan out ahead (a little up and to the sides) so the smoke trails curl across the view
+      const sideV = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw)).multiplyScalar(side * (0.15 + Math.random() * 0.3));
+      const dir = fwd.clone().add(sideV).add(new THREE.Vector3(0, 0.1 + Math.random() * 0.18, 0)).normalize();
+      this.volley.push({ t: wait + i * 0.08, dir, target: aim.length ? aim[i % aim.length] : undefined, side });
     }
     this.punchT = 0.4;
-    sfx.whoosh(); sfx.blip(1400, 0.08);
+    if (!aim.length) sfx.blip(1400, 0.08);
     this.word('LOCK ON!', this.pos.clone().addScaledVector(fwd, 8).add(new THREE.Vector3(0, 2, 0)), { size: 40, fill: '#ffb347', burst: '#ff5a2a' }, true);
     return true;
   }
@@ -327,7 +411,8 @@ export class Pilot {
   bigLaser() {
     if (this.megaCd > 0 || this.megaT >= 0) return false;
     this.megaT = 0; this.megaCd = MEGA_CD;
-    sfx.powerHum(MEGA_CHARGE);
+    sfx.powerHum(MEGA_CHARGE); sfx.chargeUp(MEGA_CHARGE);
+    if (!this.glowPushed) { this.glowBase.copy(this.suit.mats.glow.color); this.glowPushed = true; }
     if (!this.mega) {
       const g = new THREE.Group();
       const add = (r: number, color: string, op: number, k: number) => {
@@ -344,6 +429,7 @@ export class Pilot {
 
   private updateSpecials(dt: number) {
     this.missileCd -= dt; this.megaCd -= dt;
+    for (let i = this.beeps.length - 1; i >= 0; i--) { const b = this.beeps[i]; b.t -= dt; if (b.t <= 0) { sfx.lockBeep(b.n); this.beeps.splice(i, 1); } }
     // missiles leave one after another, from alternate shoulders
     for (let i = this.volley.length - 1; i >= 0; i--) {
       const v = this.volley[i]; v.t -= dt;
@@ -351,6 +437,8 @@ export class Pilot {
       const right = tmpV.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
       const p = this.pos.clone().addScaledVector(right, v.side * 0.5 * this.scale).add(new THREE.Vector3(0, 0.4 * this.scale, 0));
       this.launch('missile', p, v.dir.clone().multiplyScalar(45 + this.speed), v.target);
+      this.wfx.flash(p, '#ffcf8a', 1.6 * this.scale, 0.1);
+      if (v.side > 0) sfx.whoosh();
       this.volley.splice(i, 1);
     }
     if (this.megaT < 0 || !this.mega || !this.megaGlow) return;
@@ -361,15 +449,24 @@ export class Pilot {
     this.punchT = 0.3;
     this.megaGlow.position.copy(from);
     if (this.megaT < MEGA_CHARGE) {
-      // charging: a glow swells at the chest core
+      // charging: sparks are pulled into the chest core, which glows brighter and brighter
       const k = this.megaT / MEGA_CHARGE;
       this.megaGlow.scale.setScalar((0.1 + k * 0.45) * sc * (1 + Math.sin(this.t * 60) * 0.1));
+      this.suit.mats.glow.color.copy(this.glowBase).multiplyScalar(1 + k * 2.5);
+      const col = this.boltMat.color;
+      for (let i = 0; i < 5; i++) {
+        const r = tmpV.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar((1.6 + Math.random() * 1.2) * sc);
+        const p = tmpV2.copy(from).add(r);
+        const life = 0.18 + Math.random() * 0.1;
+        this.wfx.sparks.emit(p, r.clone().multiplyScalar(-1 / life).add(this.vel), life, Math.random() < 0.3 ? new THREE.Color(1.5, 1.5, 1.5) : col, (0.18 + Math.random() * 0.15) * sc, 0, 0);
+      }
       return;
     }
     const ft = this.megaT - MEGA_CHARGE;
     if (!this.mega.visible) {
       this.mega.visible = true; this.shake = 0.7;
       sfx.bassHit(1.2); sfx.zap(); sfx.rumble(MEGA_FIRE);
+      this.wfx.flash(from, '#ffffff', 5 * sc, 0.2); this.flashReq = Math.max(this.flashReq, 0.35);
       this.word('KZZZAAAP!', from.clone().addScaledVector(fwd, 10).add(new THREE.Vector3(0, 2.5, 0)), { size: 58, fill: '#e9fdff', burst: '#1fd8ff' }, true);
     }
     // the beam stops where it meets the ground
@@ -385,8 +482,16 @@ export class Pilot {
     this.mega.scale.set(w, len, w);
     this.megaGlow.scale.setScalar(0.45 * w + 0.01);
     this.shake = Math.max(this.shake, 0.25 * fade);
+    this.suit.mats.glow.color.copy(this.glowBase).multiplyScalar(1 + 2.5 * fade);
     // everything within the beam pops
     const end = from.clone().addScaledVector(fwd, len);
+    this.megaFrom.copy(from); this.megaEnd.copy(end);
+    // spiral rings run along the beam; where it meets land or sea it scorches, sparks and steams
+    this.wfx.beamRings(from, fwd, len, fade, this.t);
+    if (len < MEGA_LEN) {
+      const gy = this.world.groundAt(end.x, end.z);
+      this.wfx.scorchAt(tmpV2.set(end.x, Math.max(gy, 0), end.z), gy < 0.2, dt);
+    }
     const seg = new THREE.Line3(from, end), close = new THREE.Vector3();
     for (const t of this.targets) {
       if (!t.alive) continue;
@@ -394,20 +499,31 @@ export class Pilot {
       if (close.distanceTo(t.obj.position) < t.radius + 2.2 * sc) this.hit(t);
     }
     if (Math.random() < 0.6) this.particles.burst(end, 4, 10, new THREE.Color('#9ff8ff'), 0.9, 0.4);
-    if (ft >= MEGA_FIRE) { this.megaT = -1; this.mega.removeFromParent(); this.megaGlow.removeFromParent(); }
+    if (ft >= MEGA_FIRE) {
+      this.megaT = -1; this.mega.removeFromParent(); this.megaGlow.removeFromParent();
+      this.wfx.beamRings(from, fwd, len, 0, this.t);
+      this.wfx.afterglow(this.megaFrom, this.megaEnd);
+      this.suit.mats.glow.color.copy(this.glowBase); this.glowPushed = false;
+    }
   }
 
   update(dt: number, boxes: Box[]) {
     this.t += dt;
     this.wordCd -= dt;
     this.graceT -= dt; this.fireCd -= dt; this.bumpCd -= dt; this.punchT -= dt;
+    this.blastCd -= dt; this.pewCd -= dt; this.firingT -= dt; this.boomSfxCd -= dt; this.wobbleT -= dt; this.kickT -= dt;
     const s = input.state;
     const P = this.params;
     // --- boost
     if (this.boostTank <= 0.02) this.boostLock = true;
     else if (this.boostTank > 0.25 || !s.boost) this.boostLock = false;
     const wantBoost = s.boost && !this.boostLock && (s.thrust > 0.1 || this.speed > 8);
-    if (wantBoost && !this.boosting) { sfx.whoosh(); if (this.t - this.boostSaidT > 60) { this.boostSaidT = this.t; sfx.speak('c_boost'); } }
+    if (wantBoost && !this.boosting) {
+      sfx.whoosh(); if (this.t - this.boostSaidT > 60) { this.boostSaidT = this.t; sfx.speak('c_boost'); }
+      // boost kick: the camera punches out, energy rings burst out behind the suit
+      this.kickT = 0.5; this.kickRing = 0.12; this.shake = Math.max(this.shake, 0.3);
+      this.boostRing(6);
+    }
     this.boosting = wantBoost;
     if (this.boosting) this.boostTank = Math.max(0, this.boostTank - dt / P.boostTank);
     else this.boostTank = Math.min(1, this.boostTank + dt / (P.boostTank * 1.6));
@@ -426,9 +542,14 @@ export class Pilot {
       this.boomed = true; this.shake = 0.8;
       this.waves.spawn(this.pos.clone(), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.forward()), '#ffffff', 14, 0.7);
       this.waves.spawn(this.pos.clone(), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.forward()), '#40f2ff', 9, 0.5);
+      this.waves.spawn(this.pos.clone(), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.forward()), '#ffffff', 22, 1.0);
       sfx.sonic();
       if (!this.sonicSaid) { this.sonicSaid = true; sfx.speak('c_sonic'); }
       this.vapour();
+      this.wobbleT = 0.7; this.flashReq = Math.max(this.flashReq, 0.18);
+      // low over the sea the boom throws up a ring of spray
+      const gy = this.world.groundAt(this.pos.x, this.pos.z);
+      if (gy < 0.2 && this.pos.y < 15 * this.scale) this.wfx.sprayRing(this.pos, 1.3);
       this.word('SONIC BOOM!', this.pos.clone().addScaledVector(this.forward(), 6), { size: 50, fill: '#ffffff', burst: '#40f2ff' }, true);
     }
     // --- steering
@@ -503,9 +624,16 @@ export class Pilot {
     this.suit.root.position.y += (1 - this.tilt) * Math.sin(this.t * 2.2) * 0.06;
     // pose
     let pose: Pose = this.landed ? POSES.stand : this.tilt > 0.5 ? POSES.fly : POSES.hover;
-    if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets' || this.megaT >= 0)) pose = { ...pose, ...POSES.punch };
+    if (this.firingT > 0 && !this.landed) pose = { ...pose, ...POSES.punch2 };
+    else if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets' || this.megaT >= 0)) pose = { ...pose, ...POSES.punch };
     this.suit.setPose(pose);
-    this.suit.setFlames(this.landed ? 0 : Math.max(0.25, thrust, this.tilt * 0.5), this.boosting, this.t);
+    this.suit.setFlames(this.landed ? 0 : Math.max(0.25, thrust, this.tilt * 0.5), this.boosting, this.t, dt);
+    // blaster recoil: each gun jolts back along the arm when it fires
+    for (let i = 0; i < 2; i++) {
+      this.recoil[i] = Math.max(0, this.recoil[i] - dt * 9);
+      const b = this.blasters[i];
+      b.position.copy(b.userData.base as THREE.Vector3); b.position.y += this.recoil[i] * 0.035;
+    }
     this.suit.update(dt);
     // --- shield
     this.shieldT -= dt;
@@ -531,31 +659,74 @@ export class Pilot {
     this.effects(dt, thrust);
     this.updateSpecials(dt);
     // --- shots
+    const seg = new THREE.Line3(), close = new THREE.Vector3();
     for (let i = this.shots.length - 1; i >= 0; i--) {
       const sh = this.shots[i];
-      sh.life -= dt;
+      sh.life -= dt; sh.age += dt;
+      const rocketish = sh.kind === 'missile' || sh.kind === 'rocket';
       if (sh.kind === 'missile' && sh.target && sh.target.alive && sh.life < 3.7) {
         const want = sh.target.obj.position.clone().sub(sh.obj.position).normalize().multiplyScalar(Math.max(120, sh.vel.length() + 80 * dt));
         sh.vel.lerp(want, 1 - Math.exp(-dt * 5));
       } else if (sh.kind === 'missile') sh.vel.multiplyScalar(1 + dt * 0.8);
+      if (sh.kind === 'missile' && sh.age < 1.4) {
+        // a little corkscrew wobble so the smoke trails curl
+        const perp = tmpV.crossVectors(sh.vel, UP);
+        if (perp.lengthSq() > 1e-4) {
+          perp.normalize();
+          const up = tmpV2.crossVectors(perp, sh.vel).normalize();
+          const a = sh.age * 11 + sh.seed, k = 26 * (1 - sh.age / 1.4);
+          sh.vel.addScaledVector(perp, Math.sin(a) * k * dt).addScaledVector(up, Math.cos(a) * k * dt);
+        }
+      }
+      const prev = tmpQv.copy(sh.obj.position);
       sh.obj.position.addScaledVector(sh.vel, dt);
       if (sh.kind !== 'plasma') sh.obj.lookAt(tmpV.copy(sh.obj.position).add(sh.vel));
       else sh.obj.scale.setScalar(1 + Math.sin(this.t * 30) * 0.15);
-      this.trails.emit(sh.obj.position, tmpV2.set(0, 0, 0), 0.5, sh.kind === 'plasma' ? new THREE.Color('#7dfcff') : new THREE.Color('#ffb070'), sh.kind === 'plasma' ? 0.9 : 0.35);
-      let done = sh.life <= 0 || sh.obj.position.y < this.world.groundAt(sh.obj.position.x, sh.obj.position.z);
+      if (rocketish) {
+        // thick smoke from the tail and a flickering glow
+        const tail = tmpV.copy(sh.vel).normalize().multiplyScalar(-0.6 * this.scale).add(sh.obj.position);
+        this.wfx.trail(tail, tmpV2.copy(sh.vel).multiplyScalar(-0.04));
+        if (Math.random() < 0.5) this.wfx.trail(tail.lerp(prev, 0.5), tmpV2.copy(sh.vel).multiplyScalar(-0.03));
+        const g = sh.obj.userData.glow as THREE.Sprite | undefined;
+        if (g) g.scale.setScalar(0.7 + Math.random() * 0.5);
+        this.trails.emit(sh.obj.position, tmpV2.set(0, 0, 0), 0.25, ORANGE, 0.3 * this.scale);
+      } else if (sh.kind === 'plasma') this.trails.emit(sh.obj.position, tmpV2.set(0, 0, 0), 0.5, new THREE.Color('#7dfcff'), 0.9);
+      const p = sh.obj.position;
+      const gy = this.world.groundAt(p.x, p.z);
+      const floor = Math.max(gy, 0);
+      const hitGround = p.y < floor;
+      let done = sh.life <= 0 || hitGround;
+      let struck = false;
+      seg.set(prev, p);
       for (const t of this.targets) {
         if (!t.alive) continue;
-        const rr = t.radius + (sh.kind === 'plasma' ? 2.5 : 1.2);
-        if (t.obj.position.distanceToSquared(sh.obj.position) < rr * rr) {
-          this.hit(t); done = true;
+        const rr = t.radius + (sh.kind === 'plasma' ? 2.5 : sh.kind === 'bolt' ? 0.6 * this.scale : 1.2);
+        seg.closestPointToPoint(t.obj.position, true, close);
+        if (close.distanceToSquared(t.obj.position) < rr * rr) {
+          this.hit(t); done = true; struck = true;
           if (sh.kind === 'plasma' || sh.kind === 'rocket') {
-            for (const o of this.targets) if (o.alive && o.obj.position.distanceTo(sh.obj.position) < (sh.kind === 'plasma' ? 12 : 7)) this.hit(o);
+            for (const o of this.targets) if (o.alive && o.obj.position.distanceTo(p) < (sh.kind === 'plasma' ? 12 : 7)) this.hit(o);
           }
           break;
         }
       }
       if (done) {
-        this.particles.burst(sh.obj.position, 18, 10, new THREE.Color(sh.kind === 'plasma' ? '#7dfcff' : '#ffb347'), 1, 0.5);
+        if (sh.kind === 'bolt') {
+          // bolts fizz out in a few sparks (or a little splash on the sea)
+          if (hitGround) {
+            const at = tmpV.set(p.x, floor + 0.2, p.z);
+            this.wfx.sparks.burst(at, 6, 10 * this.scale, gy < 0.2 ? WATER : SPARK, 0.35 * this.scale, 0.4, 12);
+            this.wfx.flash(at, gy < 0.2 ? '#e8ffff' : '#ffd27a', 1.4 * this.scale, 0.08, 0.8);
+          }
+        } else if (rocketish) {
+          if (hitGround && gy < 0.2) { this.wfx.splash(tmpV.set(p.x, 0, p.z), 1); sfx.splash(0.8); }
+          else this.wfx.explode(hitGround ? tmpV.set(p.x, floor + 0.5, p.z) : p, struck ? 1 : 0.75, this.camera);
+          if (!struck && this.boomSfxCd <= 0) { this.boomSfxCd = 0.25; sfx.boom(); }
+          this.shake = Math.max(this.shake, 0.2);
+        } else {
+          this.wfx.flash(p, '#bff9ff', 5 * this.scale, 0.15);
+          this.particles.burst(p, 18, 10, new THREE.Color('#7dfcff'), 1, 0.5);
+        }
         sh.obj.removeFromParent(); this.shots.splice(i, 1);
       }
     }
@@ -565,6 +736,8 @@ export class Pilot {
       if (b.t <= 0) { b.m.removeFromParent(); this.beams.splice(i, 1); }
     }
     this.particles.update(dt); this.trails.update(dt); this.waves.update(dt);
+    this.boostFx(dt);
+    this.wfx.update(dt, this.camera);
     sfx.setEngine(this.landed ? 0 : thrust, this.speed01, this.boosting, s.lx);
     this.updateCamera(dt);
   }
@@ -646,10 +819,12 @@ export class Pilot {
     // vapour cones
     for (let i = this.vapours.length - 1; i >= 0; i--) {
       const v = this.vapours[i]; v.t += dt;
-      const u = v.t / 0.6;
-      v.m.scale.setScalar(1 + u * 0.9);
-      v.m.position.addScaledVector(this.vel, dt * 0.8);
-      (v.m.material as THREE.ShaderMaterial).uniforms.k.value = Math.max(0, 1 - u) * 0.9;
+      const k = (v.m.userData.k as number) ?? 1;
+      const u = v.t / (0.55 + 0.35 * k);
+      // the cone widens and peels away behind the suit as it fades
+      v.m.scale.set(1 + u * 1.2, 1 + u * 0.5, 1 + u * 1.2);
+      v.m.position.addScaledVector(this.vel, dt * (0.85 - 0.25 * k));
+      (v.m.material as THREE.ShaderMaterial).uniforms.k.value = Math.max(0, 1 - u) * (1 - u * 0.3) * 0.95;
       if (u >= 1) { v.m.removeFromParent(); v.m.geometry.dispose(); this.vapours.splice(i, 1); }
     }
     // heat shimmer behind the nozzles
@@ -667,7 +842,34 @@ export class Pilot {
         this.heat[hi++].set(tmpV.x * 0.5 + 0.5, tmpV.y * 0.5 + 0.5, Math.min(0.14, 1.1 * sc / Math.max(1, dist)), on * (this.boosting ? 1.3 : 0.8));
       }
     }
+    // sonic boom: the whole picture ripples for a moment, spreading out from the middle
+    if (this.wobbleT > 0) {
+      const u = 1 - this.wobbleT / 0.7;
+      this.heat[3].set(0.5, 0.52, 0.25 + u * 0.7, (1 - u) * 2.6);
+    }
     this.dust.update(dt); this.wisps.update(dt);
+  }
+
+  /** a ring of energy bursting out behind the suit */
+  private boostRing(size: number) {
+    const fwd = this.forward();
+    const p = this.pos.clone().addScaledVector(fwd, -1.4 * this.scale);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), fwd);
+    this.wfx.waves.spawn(p, q, '#7ff6ff', size * this.scale, 0.45);
+    this.wfx.flash(p, '#bff9ff', 3 * this.scale, 0.15, 0.8);
+  }
+
+  /** boost: second kick ring, light trails from the hands and feet */
+  private boostFx(dt: number) {
+    if (this.kickRing > 0) { this.kickRing -= dt; if (this.kickRing <= 0) this.boostRing(9); }
+    const on = this.boosting && !this.landed;
+    const j = this.suit.joints;
+    const src = [j.forearm_L, j.forearm_R, j.foot_L, j.foot_R];
+    for (let i = 0; i < 4; i++) {
+      if (on) this.ribbons[i].push(src[i].localToWorld(tmpV.set(0, i < 2 ? -0.3 : -0.12, 0)), this.t);
+      this.ribbons[i].update(this.t, this.camera);
+    }
+    void dt;
   }
 
   toggleCam() { this.cam = this.cam === 'chase' ? 'helmet' : 'chase'; this.suit.joints.head.visible = this.cam === 'chase'; }
@@ -712,6 +914,8 @@ export class Pilot {
     }
     const fov = 62 + this.speed01 * 10 + (this.boosting ? 5 : 0);
     cam.fov += (fov - cam.fov) * (1 - Math.exp(-dt * 4));
+    // boost kick: a quick punch of the lens that settles back
+    if (this.kickT > 0) cam.fov += Math.sin((1 - this.kickT / 0.5) * Math.PI) * 9 * dt * 8;
     cam.updateProjectionMatrix();
   }
 
@@ -721,6 +925,10 @@ export class Pilot {
     for (const s of this.shots) s.obj.removeFromParent();
     for (const b of this.beams) b.m.removeFromParent();
     this.mega?.removeFromParent(); this.megaGlow?.removeFromParent(); this.volley.length = 0;
+    if (this.glowPushed) this.suit.mats.glow.color.copy(this.glowBase);
+    this.wfx.dispose();
+    for (const r of this.ribbons) r.mesh.removeFromParent();
+    for (const b of this.blasters) b.removeFromParent();
     this.suit.joints.head.visible = true;
   }
 }
