@@ -340,6 +340,7 @@ function openPause() {
   if (screen !== 'flight') return;
   screen = 'pause';
   sfx.stopEngine(); sfx.ambienceOff(); sfx.musicLevel(0.2);
+  showTouch(false);
   pauseEl.classList.remove('hide');
   pauseSheet.innerHTML = '<h2>PAUSED</h2>';
   const row = el('div', 'row', '', pauseSheet);
@@ -357,7 +358,7 @@ function openPause() {
   pauseMenu.set(items, 1, 0);
   pauseMenu.onBack = () => closePause();
 }
-function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); } }
+function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
   if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X or RB fire · LT brake · right stick look · Y camera';
   if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · CAM swaps view';
