@@ -1,6 +1,6 @@
-# SKYFORGE Suit Lab
+# Rocket Ronnie's Adventures
 
-Build a powered-armour suit, then fly it: races, rescues and a target range. Made for Ronnie.
+Build a powered-armour suit, then fly it (or land and walk about): races, rescues and a target range. Made for Ronnie.
 
 **Play:** https://phil526.github.io/skyforge/ (iPad: Share → Add to Home Screen; works with touch or a Bluetooth controller; hold it sideways).
 

@@ -15,7 +15,7 @@
 "r_part3": "Good choice!",
 "r_part4": "Bolted on!",
 "r_guardian": "The Guardian Mark! Biggest suit we have. Careful, it's heavy!",
-"r_mk1": "Mark One, Skyforge, coming right up!",
+"r_mk1": "Mark One, Rocket, coming right up!",
 "r_mk2": "Mark Two, Stealth, coming right up!",
 "r_mk3": "Mark Three, Striker, coming right up!",
 "r_mk4": "Mark Four, Aerial, coming right up!",
@@ -29,7 +29,7 @@
 "r_range": "Pop all the targets!",
 "r_free": "Explore the islands!",
 "r_got": "Got them!",
-"r_full": "Full! Fly them to the Skyforge pad.",
+"r_full": "Full! Fly them to the Rocket pad.",
 "r_suitfull": "Your suit is full. Drop people at the pad first!",
 "r_slow": "Slow down to pick them up.",
 "r_safe": "Safe and sound!",
@@ -42,7 +42,7 @@
 "r_luck": "Good luck out there, Ronnie!"
 },
 "computer": {
-"c_os": "Skyforge O S seven. Online.",
+"c_os": "Rocket O S seven. Online.",
 "c_chest": "Chest plate sealed.",
 "c_arms": "Arms locked.",
 "c_core": "Power core. One hundred percent.",

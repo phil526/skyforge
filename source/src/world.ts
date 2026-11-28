@@ -194,11 +194,11 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   {
     const gy = terrainHeight(0, -30);
     const hangar = prop('hangar');
-    // SKYFORGE lettering on the sign board
+    // ROCKET RONNIE'S lettering on the sign board
     const sc = document.createElement('canvas'); sc.width = 512; sc.height = 96;
     const sg = sc.getContext('2d')!; sg.fillStyle = '#1d2b6b'; sg.fillRect(0, 0, 512, 96);
-    sg.font = 'italic 900 70px system-ui, sans-serif'; sg.fillStyle = '#ffffff'; sg.textAlign = 'center'; sg.textBaseline = 'middle'; sg.fillText('SKYFORGE', 256, 52);
-    sg.fillStyle = '#ff8514'; sg.fillRect(20, 40, 50, 12); sg.fillRect(442, 40, 50, 12);
+    sg.font = 'italic 900 50px system-ui, sans-serif'; sg.fillStyle = '#ffffff'; sg.textAlign = 'center'; sg.textBaseline = 'middle'; sg.fillText("ROCKET RONNIE'S", 256, 50);
+    sg.fillStyle = '#ff8514'; sg.fillRect(14, 42, 30, 10); sg.fillRect(468, 42, 30, 10);
     const st = new THREE.CanvasTexture(sc); st.colorSpace = THREE.SRGBColorSpace;
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(32, 6), new THREE.MeshBasicMaterial({ map: st }));
     sign.position.set(0, 23.6, 26.0); hangar.add(sign);

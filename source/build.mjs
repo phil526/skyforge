@@ -36,7 +36,7 @@ console.log('dist/skyforge-artifact.html', (inner.length / 1e6).toFixed(2), 'MB'
 // GitHub Pages / iPad home-screen build: same page plus app meta tags, icons and an offline cache
 const head = `<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Skyforge">
+<meta name="apple-mobile-web-app-title" content="Rocket Ronnie">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">`;

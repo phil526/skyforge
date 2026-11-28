@@ -8,7 +8,7 @@ import { prop } from './props';
 import { WeldSparks, Puffs, lightBeam, Dust, holoMaterial, holoTime, blobTex, glowTex, holoLabel } from './wsfx';
 import { Rivet, Mood } from './rivet';
 
-// The Skyforge suit lab inside the hangar. The room, rig, doors, robot arms, Rivet, drones, crane and
+// Rocket Ronnie's suit lab inside the hangar. The room, rig, doors, robot arms, Rivet, drones, crane and
 // furniture are Blender models (tools/blender/workshop_props.py); this file places and animates them,
 // and adds the shiny floor (a mirror at half resolution that only reflects the suit area), the lights,
 // welding sparks, steam, paint mist, light shafts, holograms, wall screens and the camera.
@@ -100,9 +100,9 @@ function decalTex() {
   // logo, read from the camera side
   { const [cx, cy] = P(0, 2.95);
     g.save(); g.translate(cx, cy); g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.font = `italic 900 ${0.62 * m}px system-ui, sans-serif`;
-    g.lineWidth = 0.09 * m; g.strokeStyle = '#c9242a'; g.strokeText('SKYFORGE', 0, 0);
-    g.fillStyle = '#f2f2f4'; g.fillText('SKYFORGE', 0, 0);
+    g.font = `italic 900 ${0.46 * m}px system-ui, sans-serif`;
+    g.lineWidth = 0.08 * m; g.strokeStyle = '#c9242a'; g.strokeText("ROCKET RONNIE'S", 0, 0);
+    g.fillStyle = '#f2f2f4'; g.fillText("ROCKET RONNIE'S", 0, 0);
     g.font = `800 ${0.2 * m}px system-ui, sans-serif`; g.fillStyle = '#ff8514'; g.fillText('SUIT LAB  ·  BAY 07', 0, 0.5 * m);
     // worn paint: knock little holes out of the letters
     g.globalCompositeOperation = 'destination-out';
@@ -270,7 +270,7 @@ export class Workshop {
   /** names for the hologram labels (set by the UI) */
   labelFor: (slot: SlotId) => string = (s) => s.toUpperCase();
   /** shown on the wall screens */
-  info = { name: 'MK1 SKYFORGE', stats: [['SPEED', 5], ['TURNING', 5], ['BOOST', 5], ['LIFT', 5]] as [string, number][] };
+  info = { name: 'MK1 ROCKET', stats: [['SPEED', 5], ['TURNING', 5], ['BOOST', 5], ['LIFT', 5]] as [string, number][] };
 
   // new bits
   private floor: Reflector;
@@ -479,7 +479,7 @@ export class Workshop {
 
     // ---------------- Guardian MK in its gantry bay
     const bay = wsProp('ws_bay'); bay.position.set(5.6, 0, -4.6); bay.rotation.y = -0.45; statics.add(bay);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.85), new THREE.MeshBasicMaterial({ map: signTex('SKYFORGE', 'GUARDIAN MK BAY') }));
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.85), new THREE.MeshBasicMaterial({ map: signTex('ROCKET RONNIE', 'GUARDIAN MK BAY') }));
     sign.position.set(0, 5.85, -0.4); bay.add(sign);
     this.guardian = new Suit();
     const gp = PRESETS.find((p) => p.id === 'guardian')!;

@@ -219,6 +219,9 @@ export const POSES: Record<string, Pose> = {
   punch: { // fly variant with the right arm forward (firing)
     upperarm_R: { x: -2.9, z: -0.05 }, forearm_R: { x: 0 },
   },
+  aim2: { // standing: both arms straight out in front (firing the wrist blasters)
+    upperarm_L: { x: -1.5, z: 0.12 }, forearm_L: { x: 0 }, upperarm_R: { x: -1.5, z: -0.12 }, forearm_R: { x: 0 },
+  },
   punch2: { // both arms forward (firing the wrist blasters)
     upperarm_R: { x: -2.9, z: -0.12 }, forearm_R: { x: 0 }, upperarm_L: { x: -2.9, z: 0.12 }, forearm_L: { x: 0 },
   },
@@ -451,7 +454,9 @@ export class Suit {
     }
   }
 
-  setPose(name: string | Pose) { this.pose = typeof name === 'string' ? POSES[name] : name; }
+  private poseRate = 8;
+  /** rate = how fast the joints follow (higher for quick moves like walking) */
+  setPose(name: string | Pose, rate = 8) { this.pose = typeof name === 'string' ? POSES[name] : name; this.poseRate = rate; }
 
   update(dt: number) {
     if (this.sweep) {
@@ -464,7 +469,7 @@ export class Suit {
       if (u >= 1) { this.sweep = null; this.sweepY.value = -1e4; }
     }
     // pose blending
-    const k = 1 - Math.exp(-dt * 8);
+    const k = 1 - Math.exp(-dt * this.poseRate);
     for (const [name, j] of Object.entries(this.joints)) {
       const target = this.pose[name] || {};
       const e = this.poseBlend[name];
