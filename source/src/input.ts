@@ -1,0 +1,127 @@
+// Unified input: keyboard, gamepad (standard mapping) and touch.
+// Gameplay reads `state`; menus read edge-triggered `pressed()` actions.
+
+export type Action =
+  | 'up' | 'down' | 'left' | 'right'
+  | 'ok' | 'back' | 'start' | 'cam' | 'lb' | 'rb' | 'boost' | 'fire';
+
+export interface Sticks {
+  lx: number; ly: number; // left stick, ly +1 = up
+  rx: number; ry: number;
+  thrust: number;  // 0..1
+  brake: number;   // 0..1
+  boost: boolean;
+  fire: boolean;
+}
+
+const DEAD = 0.18;
+function dz(v: number) {
+  if (Math.abs(v) < DEAD) return 0;
+  return Math.sign(v) * (Math.abs(v) - DEAD) / (1 - DEAD);
+}
+
+class Input {
+  keys = new Set<string>();
+  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false };
+  private queue: Action[] = [];
+  private padPrev: Record<string, boolean> = {};
+  private padRepeat: Record<string, number> = {};
+  padConnected = false;
+  lastDevice: 'keys' | 'pad' | 'touch' = 'keys';
+  // touch values written by the touch overlay
+  touch = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: false, boost: false, brake: false, fire: false, active: false };
+
+  init() {
+    addEventListener('keydown', (e) => {
+      if (e.repeat) { this.keys.add(e.code); return; }
+      this.keys.add(e.code);
+      this.lastDevice = 'keys';
+      const map: Record<string, Action> = {
+        ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down',
+        ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+        Enter: 'ok', Space: 'ok', Escape: 'back', Backspace: 'back', KeyC: 'cam',
+        KeyQ: 'lb', KeyE: 'rb', KeyP: 'start', ShiftLeft: 'boost', ShiftRight: 'boost', KeyF: 'fire',
+      };
+      const a = map[e.code];
+      if (a) this.queue.push(a);
+      if (e.code === 'Escape') this.queue.push('start');
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+    });
+    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    addEventListener('blur', () => this.keys.clear());
+    addEventListener('gamepadconnected', () => { this.padConnected = true; this.lastDevice = 'pad'; document.body.classList.add('has-pad'); });
+  }
+
+  /** Call once per frame before reading. */
+  poll(dt: number) {
+    const k = this.keys;
+    let lx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    let ly = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+    let rx = (k.has('KeyL') ? 1 : 0) - (k.has('KeyJ') ? 1 : 0);
+    let ry = (k.has('KeyI') ? 1 : 0) - (k.has('KeyK') ? 1 : 0);
+    let thrust = k.has('Space') ? 1 : 0;
+    let brake = k.has('KeyB') || k.has('ControlLeft') ? 1 : 0;
+    let boost = k.has('ShiftLeft') || k.has('ShiftRight');
+    let fire = k.has('KeyF');
+
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      this.padConnected = true;
+      const ax = p.axes;
+      const b = (i: number) => p.buttons[i] ? p.buttons[i].value || (p.buttons[i].pressed ? 1 : 0) : 0;
+      const plx = dz(ax[0] || 0), ply = -dz(ax[1] || 0), prx = dz(ax[2] || 0), pry = -dz(ax[3] || 0);
+      const rt = b(7); // RT = thrust
+      const lt = b(6);
+      if (Math.abs(plx) + Math.abs(ply) + Math.abs(prx) + Math.abs(pry) + rt + lt + b(0) + b(2) + b(5) > 0.05) {
+        this.lastDevice = 'pad';
+        document.body.classList.add('has-pad');
+      }
+      lx += plx + (b(15) - b(14)); ly += ply + (b(12) - b(13));
+      rx += prx; ry += pry;
+      thrust = Math.max(thrust, rt);
+      brake = Math.max(brake, lt);
+      if (b(0) > 0.5) boost = true; // A = boost
+      if (b(2) > 0.5 || b(5) > 0.5) fire = true; // X or RB = fire
+      // menu edges with repeat
+      const edge = (name: string, on: boolean, act: Action, repeat = false) => {
+        const was = this.padPrev[name];
+        if (on && !was) { this.queue.push(act); this.padRepeat[name] = 0.4; }
+        else if (on && repeat) {
+          this.padRepeat[name] -= dt;
+          if (this.padRepeat[name] <= 0) { this.queue.push(act); this.padRepeat[name] = 0.14; }
+        }
+        this.padPrev[name] = on;
+      };
+      edge('up', b(12) > 0.5 || (ax[1] || 0) < -0.6, 'up', true);
+      edge('down', b(13) > 0.5 || (ax[1] || 0) > 0.6, 'down', true);
+      edge('left', b(14) > 0.5 || (ax[0] || 0) < -0.6, 'left', true);
+      edge('right', b(15) > 0.5 || (ax[0] || 0) > 0.6, 'right', true);
+      edge('a', b(0) > 0.5, 'ok');
+      edge('b', b(1) > 0.5, 'back');
+      edge('y', b(3) > 0.5, 'cam');
+      edge('x', b(2) > 0.5, 'fire');
+      edge('lb', b(4) > 0.5, 'lb');
+      edge('rb', b(5) > 0.5, 'rb');
+      edge('rbf', b(5) > 0.5, 'fire');
+      edge('start', b(9) > 0.5 || b(8) > 0.5, 'start');
+      break; // first pad only
+    }
+
+    const t = this.touch;
+    if (t.active) {
+      lx += t.lx; ly += t.ly; rx += t.rx; ry += t.ry;
+      if (t.thrust) thrust = 1;
+      if (t.boost) boost = true;
+      if (t.brake) brake = 1;
+      if (t.fire) fire = true;
+    }
+    const c = (v: number) => Math.max(-1, Math.min(1, v));
+    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire };
+  }
+
+  pressed(): Action[] { const q = this.queue; this.queue = []; return q; }
+  clear() { this.queue = []; }
+}
+
+export const input = new Input();

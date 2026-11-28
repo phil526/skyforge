@@ -1,0 +1,883 @@
+import * as THREE from 'three';
+import { input, Action } from './input';
+import { sfx } from './audio';
+import { loadSuitLibrary, Suit, suitTime } from './suit';
+import { Post, makeFx } from './post';
+import { loadProps } from './props';
+import { loadWorkshopProps } from './wsprops';
+import { SKIES, SkyId } from './env';
+import { Workshop } from './workshop';
+import { SuitUp } from './suitup';
+import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
+import { Pilot } from './flight';
+import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
+import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, PAINTS, Stats, StatKey } from './parts';
+
+// ------------------------------------------------------------------ setup
+const params = new URLSearchParams(location.search);
+const TEST = params.has('test');
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+const isPhone = isTouch && Math.min(window.screen.width, window.screen.height) < 600;
+const quality: 'low' | 'high' = params.get('q') === 'high' ? 'high' : params.get('q') === 'low' || isPhone ? 'low' : 'high';
+const PLAYER = 'Ronnie';
+
+const canvas = document.getElementById('gl') as HTMLCanvasElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', preserveDrawingBuffer: TEST });
+renderer.localClippingEnabled = true;
+renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 1.5 : 1.25));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+// comic picture pass (ink lines, halftone, bloom, speed lines...). ?nopost turns it off.
+const post = new Post(renderer, quality);
+post.enabled = !params.has('nopost') && (() => { try { return localStorage.getItem('skyforge.fx') !== 'false'; } catch { return true; } })();
+const fx = makeFx();
+const wsFx = makeFx();
+const cineFx = makeFx(); cineFx.bloomT = 2.3; cineFx.bloom = 0.6;
+let frameDt = 1 / 60;
+function draw(scene: THREE.Scene, cam: THREE.Camera, f = wsFx) { post.render(scene, cam as THREE.PerspectiveCamera, f, frameDt); }
+const ui = document.getElementById('ui')!;
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = '', parent?: HTMLElement): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html) e.innerHTML = html;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const store = {
+  get<T>(k: string, d: T): T { try { const v = localStorage.getItem('skyforge.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k: string, v: unknown) { try { localStorage.setItem('skyforge.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+const fmt = (t: number) => { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
+const padHint = (k: string, cls: string, text: string) => `<span class="k ${cls}">${k}</span>${text}`;
+
+// ------------------------------------------------------------------ app state
+type Screen = 'title' | 'workshop' | 'missions' | 'suitup' | 'flight' | 'pause' | 'results';
+let screen: Screen = 'title';
+let ws: Workshop;
+let world: World | null = null;
+let flightScene: THREE.Scene;
+const flightCam = new THREE.PerspectiveCamera(66, 1, 0.3, 4000);
+let pilot: Pilot | null = null;
+let mission: Mission | null = null;
+let flightSuit: Suit | null = null;
+let missionId: MissionId = 'race';
+let resultT = -1;
+let cine: SuitUp | null = null;
+const whiteout = el('div', '', '', document.body); whiteout.id = 'whiteout';
+let seenShow = store.get<number>('shows', 0);
+sfx.musicOn = store.get<boolean>('music', true);
+sfx.voicesOn = store.get<boolean>('voices', true);
+let skyId = store.get<SkyId>('sky', 'golden');
+
+const PRESET_DEFAULT = PRESETS[0];
+let loadout: Loadout = { ...PRESET_DEFAULT.loadout, ...store.get<Partial<Loadout>>('loadout', {}) };
+let scale = store.get<number>('scale', 1);
+let best = store.get<Record<string, number>>('best', {});
+
+// ------------------------------------------------------------------ title / loading
+const title = el('div', '', '', document.body); title.id = 'title';
+title.innerHTML = `<div class="logo">SKYFORGE</div><div class="sub">SUIT LAB</div><div class="status">Loading the suit parts…</div>`;
+const titleStatus = title.querySelector('.status') as HTMLElement;
+
+// ------------------------------------------------------------------ workshop UI
+const wsUI = el('div', '', '', ui); wsUI.id = 'ws'; wsUI.classList.add('hide');
+const tabsEl = el('div', '', '', wsUI); tabsEl.id = 'tabs';
+const nameEl = el('div', '', '', wsUI); nameEl.id = 'suitname';
+const statsEl = el('div', 'panel', '', wsUI); statsEl.id = 'stats';
+const launchBtn = el('button', 'btn', 'LAUNCH<small>Pick a mission</small>', wsUI); launchBtn.id = 'launch';
+const showBtn = el('button', 'btn', '<span>⟳</span>SHOW OFF', wsUI); showBtn.id = 'showoff';
+const optWrap = el('div', '', '', wsUI); optWrap.id = 'optwrap';
+const blurbEl = el('div', 'panel', '', optWrap); blurbEl.id = 'blurb';
+const optsEl = el('div', '', '', optWrap); optsEl.id = 'opts';
+const bubble = el('div', '', '', wsUI); bubble.id = 'bubble';
+el('div', 'hints', padHint('↕', '', 'part') + padHint('↔', '', 'choose') + padHint('LB RB', '', 'marks') + padHint('R', '', 'spin') + padHint('A', 'a', 'launch'), wsUI);
+
+type Tab = { id: SlotId | 'marks'; name: string; icon: string };
+const TABS: Tab[] = [{ id: 'marks', name: 'Marks', icon: '★' }, ...SLOTS.map((s) => ({ id: s.id, name: s.name, icon: s.icon }))];
+let tabIdx = 0;
+const STAT_NAMES: Record<StatKey, string> = { speed: 'Speed', agility: 'Turning', boost: 'Boost', lift: 'Lift' };
+let lastStats: Stats | null = null;
+let bubbleT = 0;
+
+const cur0 = () => currentPreset();
+function currentPreset() {
+  return PRESETS.find((p) => (p.scale || 1) === scale && (Object.keys(p.loadout) as SlotId[]).every((k) => p.loadout[k] === loadout[k]));
+}
+
+function renderTabs() {
+  tabsEl.innerHTML = '';
+  TABS.forEach((t, i) => {
+    const b = el('button', 'tab' + (i === tabIdx ? ' on' : ''), `<span class="ic">${t.icon}</span><span class="nm">${t.name}</span>`, tabsEl);
+    b.onclick = () => { sfx.click(); selectTab(i); };
+  });
+}
+
+function statTags(st?: Partial<Stats>) {
+  if (!st) return '&nbsp;';
+  const short: Record<StatKey, string> = { speed: 'SPD', agility: 'TURN', boost: 'BST', lift: 'LIFT' };
+  const out = (Object.keys(st) as StatKey[]).filter((k) => st[k]).map((k) => `<span class="${st[k]! > 0 ? 'p' : 'm'}">${st[k]! > 0 ? '+' : ''}${st[k]} ${short[k]}</span>`);
+  return out.join(' ') || '&nbsp;';
+}
+
+function renderOpts() {
+  const tab = TABS[tabIdx];
+  optsEl.innerHTML = '';
+  if (tab.id === 'marks') {
+    const cur = currentPreset();
+    for (const p of PRESETS) {
+      const b = el('button', 'opt mark' + (cur === p ? ' on' : ''), `<div class="n">${p.name}</div><div class="t">${p.tag}</div>`, optsEl);
+      b.onclick = () => applyPreset(p.id);
+    }
+    blurbEl.innerHTML = cur ? `<b>${cur.name} ${cur.tag}</b>${cur.id === 'guardian' ? 'The giant heavy suit. Super strong, carries lots of people.' : 'A ready-made Mark suit. Change any part to make your own!'}` : `<b>${PLAYER.toUpperCase()}'S MK7</b>Your own custom suit! Pick a Mark to start again.`;
+  } else {
+    const slot = SLOTS.find((s) => s.id === tab.id)!;
+    const curId = loadout[slot.id];
+    for (const o of slot.options) {
+      let inner = `<div class="n">${o.name}</div>`;
+      if (slot.id === 'paint') { const p = PAINTS[o.id]; inner += `<div class="sw"><span style="background:${p.primary}"></span><span style="background:${p.secondary}"></span><span style="background:${p.accent}"></span><span style="background:${p.glow}"></span></div>`; }
+      else inner += `<div class="t">${statTags(o.stats)}</div>`;
+      const b = el('button', 'opt' + (o.id === curId ? ' on' : ''), inner, optsEl);
+      b.onclick = () => applyPart(slot.id, o.id);
+    }
+    const o = optionOf(slot.id, curId);
+    blurbEl.innerHTML = `<b>${o.name}</b>${o.blurb}`;
+  }
+  const on = optsEl.querySelector('.on') as HTMLElement | null;
+  if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function renderStats() {
+  const st = computeStats(loadout, scale);
+  const fp = flightParams(st, loadout.gadget);
+  let html = '<h3>SUIT STATS</h3>';
+  for (const k of Object.keys(STAT_NAMES) as StatKey[]) {
+    let bars = '';
+    for (let i = 1; i <= 10; i++) bars += `<i class="${i <= st[k] ? 'f' + (st[k] >= 8 ? ' hi' : '') : ''}"></i>`;
+    const d = lastStats ? st[k] - lastStats[k] : 0;
+    html += `<div class="stat"><span>${STAT_NAMES[k]}</span><div class="bar">${bars}</div><span class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '+' + d : d < 0 ? d : ''}</span></div>`;
+  }
+  const kmh = Math.round(fp.topSpeed * fp.boostMult * 3.6 * 2.2);
+  const wname = loadout.weapon === 'none' ? 'No weapon' : optionOf('weapon', loadout.weapon).name;
+  html += `<div class="facts">Top boost ${kmh} km/h<br>Carries ${fp.carry} ${fp.carry > 1 ? 'people' : 'person'}<br>${wname}</div>`;
+  statsEl.innerHTML = html;
+  if (ws) ws.info = { name: (cur0() ? `${cur0()!.name} ${cur0()!.tag}` : `${PLAYER}'s MK7`).toUpperCase(), stats: (Object.keys(STAT_NAMES) as StatKey[]).map((k) => [STAT_NAMES[k].toUpperCase(), st[k]] as [string, number]) };
+  lastStats = st;
+  const cur = currentPreset();
+  nameEl.textContent = cur ? `${cur.name} ${cur.tag}` : `${PLAYER.toUpperCase()}'S MK7`;
+}
+
+function say(msg: string, secs = 4, voice?: string) { bubble.innerHTML = `<span class="who">RIVET</span>${msg}`; bubble.style.opacity = '1'; bubbleT = secs; if (voice) sfx.speak(voice); }
+
+function focusCam() {
+  const tab = TABS[tabIdx];
+  ws.focus(tab.id === 'marks' || tab.id === 'paint' ? null : tab.id);
+  ws.orbit.tyGoal *= scale; ws.orbit.distGoal *= scale;
+  syncHolo();
+}
+/** the hologram table shows the selected part; a label on the suit points at it */
+function syncHolo() {
+  const tab = TABS[tabIdx];
+  if (tab.id === 'marks' || tab.id === 'paint') {
+    const cur = currentPreset();
+    ws.setSelection(null, '', cur ? `${cur.name} ${cur.tag}` : `${PLAYER}'s MK7`, tab.id === 'paint' ? optionOf('paint', loadout.paint).name : 'Mark suit');
+    return;
+  }
+  const o = optionOf(tab.id, loadout[tab.id]);
+  ws.setSelection(tab.id, loadout[tab.id], o.name, SLOTS.find((x) => x.id === tab.id)!.name);
+}
+
+function selectTab(i: number) {
+  tabIdx = (i + TABS.length) % TABS.length;
+  renderTabs(); renderOpts(); focusCam();
+}
+
+function saveLoadout() { store.set('loadout', loadout); store.set('scale', scale); }
+
+function setScale(s: number) {
+  scale = s;
+  ws.suit.root.scale.setScalar(s);
+  ws.suit.root.position.y = 0.3;
+}
+
+function applyPart(slot: SlotId, id: string) {
+  if (loadout[slot] === id) return;
+  loadout = { ...loadout, [slot]: id };
+  ws.suit.setPart(slot, id, true);
+  if (slot === 'paint') { sfx.chime([700, 1050], 0.05, 0.12); }
+  const o = optionOf(slot, id);
+  const st = computeStats(loadout, scale);
+  const lines: [string, string][] = [];
+  if (o.stats) for (const k of Object.keys(o.stats) as StatKey[]) if ((o.stats[k] || 0) >= 2) lines.push([`Ooh, ${STAT_NAMES[k].toLowerCase()} way up!`, 'r_' + STAT_NAMES[k].toLowerCase()]);
+  if (slot === 'weapon' && id !== 'none') lines.push(['Bolted on! Try it at the Target Range.', 'r_weapon']);
+  if (slot === 'gadget' && id === 'cargo') lines.push([`Now you can carry ${flightParams(st, loadout.gadget).carry} people!`, 'r_cargo']);
+  if (slot === 'paint') { const i = Math.floor(Math.random() * 3); lines.push([['Fresh paint!', 'Looking sharp!', 'Nice colours!'][i], 'r_paint' + (i + 1)]); }
+  say(lines[0]?.[0] || o.blurb, 3, lines[0]?.[1] || 'r_part' + (1 + Math.floor(Math.random() * 4)));
+  ws.rivetMood(slot === 'paint' ? 'love' : lines.length ? 'wow' : 'happy', 2.5);
+  renderOpts(); renderStats(); saveLoadout(); syncHolo();
+}
+
+function applyPreset(id: string) {
+  const p = PRESETS.find((x) => x.id === id)!;
+  loadout = { ...p.loadout };
+  setScale(p.scale || 1);
+  ws.suit.setLoadout(loadout, true);
+  sfx.whirr(0.5);
+  say(p.id === 'guardian' ? 'The Guardian MK! Biggest suit we have. Careful, it is heavy!' : `${p.name} ${p.tag} coming right up!`, 3, 'r_' + p.id);
+  ws.rivetMood('happy', 2.5);
+  focusCam(); renderOpts(); renderStats(); saveLoadout();
+}
+
+function cycleOption(d: number) {
+  const tab = TABS[tabIdx];
+  if (tab.id === 'marks') {
+    const cur = currentPreset();
+    const i = cur ? PRESETS.indexOf(cur) : -1;
+    applyPreset(PRESETS[(i + d + PRESETS.length) % PRESETS.length].id);
+    return;
+  }
+  const slot = SLOTS.find((s) => s.id === tab.id)!;
+  const i = slot.options.findIndex((o) => o.id === loadout[slot.id]);
+  applyPart(slot.id, slot.options[(i + d + slot.options.length) % slot.options.length].id);
+  sfx.click();
+}
+function cyclePreset(d: number) {
+  const cur = currentPreset();
+  const i = cur ? PRESETS.indexOf(cur) : (d > 0 ? -1 : 0);
+  applyPreset(PRESETS[(i + d + PRESETS.length) % PRESETS.length].id);
+}
+
+launchBtn.onclick = () => { sfx.click(); openMissions(); };
+function toggleShowOff() {
+  const on = !ws.showing;
+  ws.setShowOff(on);
+  showBtn.classList.toggle('on', ws.showing);
+  sfx.click();
+  if (on) { sfx.whoosh(); say('Ooh, give us a twirl! Looking sharp!', 3, 'r_paint2'); }
+}
+showBtn.onclick = () => toggleShowOff();
+
+// drag to spin the suit
+let dragId: number | null = null, dragX = 0, dragY = 0;
+canvas.addEventListener('pointerdown', (e) => { if (screen !== 'workshop') return; dragId = e.pointerId; dragX = e.clientX; dragY = e.clientY; });
+addEventListener('pointermove', (e) => {
+  if (dragId !== e.pointerId || screen !== 'workshop') return;
+  ws.drag((e.clientX - dragX) * 0.03, (e.clientY - dragY) * 0.004);
+  dragX = e.clientX; dragY = e.clientY;
+});
+addEventListener('pointerup', (e) => { if (dragId === e.pointerId) dragId = null; });
+
+// ------------------------------------------------------------------ generic overlay menus
+class Menu {
+  root: HTMLElement;
+  items: HTMLElement[] = [];
+  idx = 0;
+  cols = 1;
+  onBack: (() => void) | null = null;
+  constructor(root: HTMLElement) { this.root = root; }
+  set(items: HTMLElement[], cols = 1, idx = 0) { this.items = items; this.cols = cols; this.idx = idx; this.paint(); }
+  paint() { this.items.forEach((it, i) => it.classList.toggle('sel', i === this.idx && input.lastDevice !== 'touch')); }
+  handle(a: Action) {
+    const n = this.items.length;
+    if (!n) return;
+    if (a === 'left') this.idx = (this.idx - 1 + n) % n;
+    else if (a === 'right') this.idx = (this.idx + 1) % n;
+    else if (a === 'up') this.idx = this.cols > 1 ? Math.max(0, this.idx - this.cols) : (this.idx - 1 + n) % n;
+    else if (a === 'down') this.idx = this.cols > 1 ? Math.min(n - 1, this.idx + this.cols) : (this.idx + 1) % n;
+    else if (a === 'ok') { this.items[this.idx].click(); return; }
+    else if (a === 'back') { this.onBack?.(); return; }
+    else return;
+    sfx.click(); this.paint();
+  }
+}
+
+// mission select
+const missionsEl = el('div', 'overlay hide', '', ui);
+const missionsSheet = el('div', 'panel sheet', '', missionsEl);
+const missionMenu = new Menu(missionsSheet);
+function openMissions() {
+  screen = 'missions';
+  ws.setShowOff(false);
+  sfx.music('theme', { fade: 1.5 });
+  missionsEl.classList.remove('hide');
+  missionsSheet.innerHTML = '<h2>CHOOSE A MISSION</h2>';
+  const cards = el('div', 'cards', '', missionsSheet);
+  const items: HTMLElement[] = [];
+  for (const m of MISSIONS) {
+    const b = best[m.id];
+    const md = b ? medalFor(m.id, b) : null;
+    const bestTxt = m.medals ? (b ? `${md ? `<span class="medal ${md}"></span>` : ''}Best ${fmt(b)}` : `Gold: ${fmt(m.medals[0])}`) : 'No timer';
+    const c = el('button', 'card', `<div class="ic">${m.icon}</div><div class="n">${m.name}</div><div class="d">${m.blurb}</div><div class="best">${bestTxt}</div>`, cards);
+    c.onclick = () => { sfx.click(); startSuitUp(m.id); };
+    items.push(c);
+  }
+  el('h3', '', 'SKY', missionsSheet);
+  const skyRow = el('div', 'skies', '', missionsSheet);
+  const skyBtns: HTMLElement[] = [];
+  for (const sk of SKIES) {
+    const b = el('button', 'sky' + (sk.id === skyId ? ' on' : ''), `<span class="ic">${sk.icon}</span>${sk.name}`, skyRow);
+    b.onclick = () => { sfx.click(); skyId = sk.id; store.set('sky', skyId); skyBtns.forEach((x, i) => x.classList.toggle('on', SKIES[i].id === skyId)); };
+    skyBtns.push(b); items.push(b);
+  }
+  const row = el('div', 'row', '', missionsSheet);
+  const back = el('button', 'btn', 'BACK TO WORKSHOP', row);
+  back.onclick = () => closeMissions();
+  items.push(back);
+  missionMenu.set(items, 4, Math.max(0, MISSIONS.findIndex((m) => m.id === missionId)));
+  missionMenu.onBack = closeMissions;
+}
+function closeMissions() { sfx.click(); missionsEl.classList.add('hide'); screen = 'workshop'; sfx.music('workshop', { fade: 1.5 }); }
+
+// pause
+const pauseEl = el('div', 'overlay hide', '', ui);
+const pauseSheet = el('div', 'panel sheet narrow', '', pauseEl);
+const pauseMenu = new Menu(pauseSheet);
+const fxLabel = () => 'EFFECTS: ' + (post.enabled ? 'ON' : 'OFF');
+const musicLabel = () => 'MUSIC: ' + (sfx.musicOn ? 'ON' : 'OFF');
+const voiceLabel = () => 'VOICES: ' + (sfx.voicesOn ? 'ON' : 'OFF');
+function openPause() {
+  if (screen !== 'flight') return;
+  screen = 'pause';
+  sfx.stopEngine(); sfx.ambienceOff(); sfx.musicLevel(0.2);
+  pauseEl.classList.remove('hide');
+  pauseSheet.innerHTML = '<h2>PAUSED</h2>';
+  const row = el('div', 'row', '', pauseSheet);
+  const toggles = el('div', 'row toggles', '', pauseSheet);
+  const items = [
+    ['RESUME', () => closePause()],
+    ['RESTART MISSION', () => { closePause(); startFlight(missionId); }],
+    ['CHANGE MISSION', () => { closePause(); endFlight(); openMissions(); }],
+    ['BACK TO WORKSHOP', () => { closePause(); endFlight(); }],
+    [fxLabel(), () => { post.enabled = !post.enabled; store.set('fx', post.enabled); items[4].textContent = fxLabel(); }],
+    [musicLabel(), () => { sfx.setMusicOn(!sfx.musicOn); store.set('music', sfx.musicOn); items[5].textContent = musicLabel(); }],
+    [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[6].textContent = voiceLabel(); }],
+  ].map(([t, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), t as string, i < 4 ? row : toggles); b.onclick = () => { sfx.click(); (f as () => void)(); }; return b; });
+  el('div', 'small', controlsHelp(), pauseSheet);
+  pauseMenu.set(items, 1, 0);
+  pauseMenu.onBack = () => closePause();
+}
+function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); } }
+function controlsHelp() {
+  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X or RB fire · LT brake · right stick look · Y camera';
+  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · CAM swaps view';
+  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · B brake · IJKL look · C camera';
+}
+
+// results
+const resultsEl = el('div', 'overlay hide', '', ui);
+const resultsSheet = el('div', 'panel sheet narrow', '', resultsEl); resultsSheet.id = 'results';
+const resultsMenu = new Menu(resultsSheet);
+function openResults() {
+  screen = 'results';
+  sfx.stopEngine(); sfx.ambienceOff();
+  const m = MISSIONS.find((x) => x.id === missionId)!;
+  const t = mission!.time;
+  const md = medalFor(missionId, t);
+  const prev = best[missionId];
+  const newBest = !prev || t < prev;
+  if (newBest) { best = { ...best, [missionId]: t }; store.set('best', best); }
+  const medalTxt = md ? md.toUpperCase() : 'DONE!';
+  sfx.music(null, { fade: 0.6 }); sfx.musicLevel(1);
+  sfx.fanfare();
+  setTimeout(() => { if (screen !== 'results') return; sfx.medal(md); sfx.speak(md ? 'r_' + md : 'r_done'); }, 900);
+  setTimeout(() => { if (screen === 'results') sfx.music('theme', { fade: 2.5, vol: 0.75 }); }, 3200);
+  const next = m.medals && md !== 'gold' ? (md === 'silver' ? m.medals[0] : md === 'bronze' ? m.medals[1] : m.medals[2]) : null;
+  resultsSheet.innerHTML = `<h2>MISSION COMPLETE!</h2>
+    <div class="medalbig" style="background:${md === 'gold' ? '#ffd23a' : md === 'silver' ? '#d8dde6' : md === 'bronze' ? '#d98a4a' : '#ffffff'}">${medalTxt}</div>
+    <div class="big">${fmt(t)}</div>
+    <div class="line">${newBest ? 'NEW BEST TIME!' : 'Best ' + fmt(prev)}${next ? ` · Beat ${fmt(next)} for ${md === 'silver' ? 'gold' : md === 'bronze' ? 'silver' : 'bronze'}` : ''}</div>`;
+  const row = el('div', 'row', '', resultsSheet);
+  const idx = MISSIONS.findIndex((x) => x.id === missionId);
+  const nextM = MISSIONS[(idx + 1) % MISSIONS.length];
+  const items = [
+    ['FLY AGAIN', () => startFlight(missionId)],
+    ['NEXT: ' + nextM.name.toUpperCase(), () => startFlight(nextM.id)],
+    ['BACK TO WORKSHOP', () => endFlight()],
+  ].map(([tx, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), tx as string, row); b.onclick = () => { sfx.click(); resultsEl.classList.add('hide'); (f as () => void)(); }; return b; });
+  resultsMenu.set(items, 1, 0);
+  resultsMenu.onBack = () => { resultsEl.classList.add('hide'); endFlight(); };
+  resultsEl.classList.remove('hide');
+}
+
+// ------------------------------------------------------------------ flight HUD
+const hud = el('div', 'hide', '', ui); hud.id = 'hud';
+const objEl = el('div', 'panel', '<div class="t"></div><div class="p"></div><div class="c"></div>', hud); objEl.id = 'obj';
+const timerEl = el('div', '', '', hud); timerEl.id = 'timer';
+const hintEl = el('div', '', '', hud); hintEl.id = 'hint';
+const mapCv = el('canvas', '', '', hud); mapCv.id = 'map';
+const gauge = el('div', 'panel', '<div class="spd">0<small>KM/H</small></div><div class="lbl">BOOST</div><div id="boostbar"><i></i></div>', hud); gauge.id = 'gauge';
+const flightHints = el('div', 'hints', '', hud);
+const pauseBtn = el('button', '', 'II', hud); pauseBtn.id = 'pausebtn';
+pauseBtn.onclick = () => { sfx.click(); openPause(); };
+const flash = el('div', '', '', document.body); flash.id = 'flash';
+let flashT = 0;
+function showFlash(text: string, secs = 1.1) { flash.textContent = text; flash.classList.add('on'); flashT = secs; }
+
+// minimap base image (islands)
+const MAP_RES = 160;
+const mapBase = document.createElement('canvas'); mapBase.width = mapBase.height = MAP_RES;
+function drawMapBase() {
+  const g = mapBase.getContext('2d')!;
+  const img = g.createImageData(MAP_RES, MAP_RES);
+  for (let y = 0; y < MAP_RES; y++) for (let x = 0; x < MAP_RES; x++) {
+    const wx = (x / MAP_RES - 0.5) * WORLD_HALF * 2, wz = (y / MAP_RES - 0.5) * WORLD_HALF * 2;
+    const h = terrainHeight(wx, wz);
+    const i = (y * MAP_RES + x) * 4;
+    const c = h < 0 ? [42, 111, 168] : h < 1.5 ? [238, 216, 160] : h > 110 ? [240, 240, 245] : h > 60 ? [150, 140, 130] : [86, 168, 76];
+    img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  void ISLES;
+}
+function drawMap() {
+  if (!pilot || !mission) return;
+  const size = mapCv.clientWidth || 132;
+  const dpr = Math.min(2, devicePixelRatio);
+  if (mapCv.width !== Math.round(size * dpr)) { mapCv.width = mapCv.height = Math.round(size * dpr); }
+  const g = mapCv.getContext('2d')!;
+  const W = mapCv.width;
+  const range = 520; // metres shown across
+  const k = W / range;
+  g.save();
+  g.clearRect(0, 0, W, W);
+  g.beginPath(); g.arc(W / 2, W / 2, W / 2, 0, Math.PI * 2); g.clip();
+  g.translate(W / 2, W / 2);
+  g.rotate(Math.PI + pilot.yaw);
+  const px = pilot.pos.x, pz = pilot.pos.z;
+  const m2p = MAP_RES / (WORLD_HALF * 2);
+  // world -> canvas: (wx - px) * k, (wz - pz) * k; base image pixel = (w + HALF) * m2p
+  g.imageSmoothingEnabled = true;
+  g.drawImage(mapBase, (-WORLD_HALF - px) * k, (-WORLD_HALF - pz) * k, WORLD_HALF * 2 * k, WORLD_HALF * 2 * k);
+  void m2p;
+  for (const mk of mission.markers()) {
+    let dx = (mk.p.x - px) * k, dz = (mk.p.z - pz) * k;
+    const d = Math.hypot(dx, dz), lim = W / 2 - 6 * dpr;
+    if (d > lim) { dx *= lim / d; dz *= lim / d; }
+    g.fillStyle = mk.c; g.strokeStyle = '#14161c'; g.lineWidth = 2 * dpr;
+    g.beginPath(); g.arc(dx, dz, 5 * dpr, 0, Math.PI * 2); g.fill(); g.stroke();
+  }
+  g.restore();
+  // player arrow (always pointing up)
+  g.save(); g.translate(W / 2, W / 2);
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#14161c'; g.lineWidth = 2 * dpr;
+  g.beginPath(); g.moveTo(0, -8 * dpr); g.lineTo(6 * dpr, 7 * dpr); g.lineTo(0, 3 * dpr); g.lineTo(-6 * dpr, 7 * dpr); g.closePath(); g.fill(); g.stroke();
+  g.restore();
+}
+
+// ------------------------------------------------------------------ touch controls
+const touchEl = el('div', 'hide', '', ui); touchEl.id = 'touch';
+const zone = el('div', 'zone', '', touchEl);
+const lookZone = el('div', 'look', '', touchEl);
+const stick = el('div', 'hide', '<i></i>', touchEl); stick.id = 'stick';
+const tbBoost = el('button', 'tb', 'BOOST', touchEl); tbBoost.id = 'tb-boost';
+const tbFly = el('button', 'tb on', 'FLY<br>ON', touchEl); tbFly.id = 'tb-fly';
+const tbFire = el('button', 'tb', 'FIRE', touchEl); tbFire.id = 'tb-fire';
+const tbBrake = el('button', 'tb', 'STOP', touchEl); tbBrake.id = 'tb-brake';
+const tbCam = el('button', 'tb', 'CAM', touchEl); tbCam.id = 'tb-cam';
+let stickId: number | null = null, sx0 = 0, sy0 = 0;
+let lookId: number | null = null, lx0 = 0, ly0 = 0;
+function setFly(on: boolean) { input.touch.thrust = on; tbFly.classList.toggle('on', on); tbFly.innerHTML = on ? 'FLY<br>ON' : 'FLY<br>OFF'; }
+function hold(btn: HTMLElement, key: 'boost' | 'fire' | 'brake') {
+  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); input.touch[key] = true; input.touch.active = true; input.lastDevice = 'touch'; btn.classList.add('held'); btn.setPointerCapture(e.pointerId); });
+  const up = () => { input.touch[key] = false; btn.classList.remove('held'); };
+  btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', up); btn.addEventListener('lostpointercapture', up);
+}
+hold(tbBoost, 'boost'); hold(tbFire, 'fire'); hold(tbBrake, 'brake');
+tbFly.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); setFly(!input.touch.thrust); });
+tbCam.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); pilot?.toggleCam(); });
+zone.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); stickId = e.pointerId; sx0 = e.clientX; sy0 = e.clientY; zone.setPointerCapture(e.pointerId);
+  input.touch.active = true; input.lastDevice = 'touch';
+  stick.classList.remove('hide'); stick.style.left = sx0 + 'px'; stick.style.top = sy0 + 'px';
+  (stick.firstChild as HTMLElement).style.transform = '';
+});
+zone.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== stickId) return;
+  const R = 52;
+  let dx = e.clientX - sx0, dy = e.clientY - sy0;
+  const d = Math.hypot(dx, dy);
+  if (d > R) { dx *= R / d; dy *= R / d; }
+  input.touch.lx = dx / R; input.touch.ly = -dy / R;
+  (stick.firstChild as HTMLElement).style.transform = `translate(${dx}px, ${dy}px)`;
+});
+const stickUp = (e: PointerEvent) => { if (e.pointerId !== stickId) return; stickId = null; input.touch.lx = input.touch.ly = 0; stick.classList.add('hide'); };
+zone.addEventListener('pointerup', stickUp); zone.addEventListener('pointercancel', stickUp);
+lookZone.addEventListener('pointerdown', (e) => { lookId = e.pointerId; lx0 = e.clientX; ly0 = e.clientY; lookZone.setPointerCapture(e.pointerId); input.touch.active = true; });
+lookZone.addEventListener('pointermove', (e) => { if (e.pointerId !== lookId) return; input.touch.rx = Math.max(-1, Math.min(1, (e.clientX - lx0) / 90)); input.touch.ry = Math.max(-1, Math.min(1, -(e.clientY - ly0) / 90)); });
+const lookUp = (e: PointerEvent) => { if (e.pointerId !== lookId) return; lookId = null; input.touch.rx = input.touch.ry = 0; };
+lookZone.addEventListener('pointerup', lookUp); lookZone.addEventListener('pointercancel', lookUp);
+
+function showTouch(on: boolean) {
+  const t = on && isTouch && input.lastDevice !== 'pad';
+  touchEl.classList.toggle('hide', !t);
+  input.touch.active = t;
+  if (!t) { input.touch.lx = input.touch.ly = input.touch.rx = input.touch.ry = 0; input.touch.boost = input.touch.fire = input.touch.brake = false; }
+  gauge.classList.toggle('touchmode', t);
+  tbFire.classList.toggle('hide', loadout.weapon === 'none');
+}
+
+
+// ------------------------------------------------------------------ world sounds
+// Hangar hum in the workshop; in flight: waves near the sea, traffic over the city, gulls by the flocks,
+// boat horns (with Doppler), thunder in the storm, whooshes past buildings and the mission music build-up.
+function hangarSounds() { sfx.ambience('hum', 0.5, 0.35); sfx.voiceRoom(0.25); }
+const worldSfx = {
+  gullT: 3, hornT: 12, thunderT: 8, passCd: 0, near: new Set<object>(),
+  right: new THREE.Vector3(),
+  reset() { this.gullT = 3; this.hornT = 10 + Math.random() * 10; this.thunderT = 6 + Math.random() * 6; this.near.clear(); },
+  update(dt: number, p: Pilot, m: Mission, w: World) {
+    const cam = flightCam;
+    this.right.set(1, 0, 0).applyQuaternion(cam.quaternion);
+    sfx.setListener(cam.position, this.right, p.vel);
+    const pos = p.pos, alt = p.altitude;
+    // beds
+    sfx.ambience('waves', p.overSea || alt < 25 ? Math.max(0, 1 - alt / 70) : Math.max(0, 0.4 - alt / 60), 0.55);
+    const dc = Math.hypot(pos.x - 380, pos.z + 300), db = w.life.bridgeCentre ? Math.hypot(pos.x - w.life.bridgeCentre.x, pos.z - w.life.bridgeCentre.z) : 1e9;
+    sfx.ambience('traffic', Math.max(0, 1 - dc / 280, 0.8 - db / 120) * Math.max(0, 1 - Math.max(0, pos.y - 20) / 140), 0.5);
+    sfx.ambience('hum', Math.max(0, 1 - pos.distanceTo(w.hangarDoor) / 70), 0.3);
+    // gulls near the flocks
+    this.gullT -= dt;
+    if (this.gullT <= 0) {
+      this.gullT = 2.5 + Math.random() * 5;
+      let best: THREE.Vector3 | null = null, bd = 260;
+      for (const f of w.life.flockSpots) { const d = f.distanceTo(pos); if (d < bd) { bd = d; best = f; } }
+      if (best) sfx.gull(best);
+    }
+    // a boat horn now and then
+    this.hornT -= dt;
+    if (this.hornT <= 0) {
+      this.hornT = 22 + Math.random() * 25;
+      let best: { p: THREE.Vector3; v: THREE.Vector3; big: boolean } | null = null, bd = 700;
+      for (const b of w.life.boatSpots) { const d = b.p.distanceTo(pos) * (b.big ? 0.6 : 1); if (d < bd) { bd = d; best = b; } }
+      if (best) sfx.horn(best.p, best.v, best.big);
+    }
+    // thunder in the rain storm: lightning first, the rumble a moment later
+    if (w.env.p.rain) {
+      this.thunderT -= dt;
+      if (this.thunderT <= 0) {
+        this.thunderT = 9 + Math.random() * 14;
+        const far = Math.random();
+        fx.flash = 0.3 + (1 - far) * 0.35;
+        setTimeout(() => sfx.thunder(far), 250 + far * 1400);
+      }
+    }
+    // whoosh when you zoom past a building, tower or the bridge
+    this.passCd -= dt;
+    if (p.speed > 28) {
+      for (const b of w.boxes) {
+        const d = Math.hypot(Math.max(b.min.x - pos.x, 0, pos.x - b.max.x), Math.max(b.min.y - pos.y, 0, pos.y - b.max.y), Math.max(b.min.z - pos.z, 0, pos.z - b.max.z));
+        if (d < 9 * p.scale) {
+          if (!this.near.has(b) && this.passCd <= 0) {
+            this.near.add(b); this.passCd = 0.35;
+            const c = tmpC.copy(b.min).add(b.max).multiplyScalar(0.5); sfx.flyby(Math.sign(c.sub(pos).dot(this.right)) || 1, p.speed01);
+          }
+        } else if (d > 18) this.near.delete(b);
+      }
+    }
+    // the mission music builds as you get closer to the end (and a bit when boosting)
+    sfx.musicLevel(0.3 + m.progress01 * 0.7 + (p.boosting ? 0.1 : 0));
+  },
+};
+const tmpC = new THREE.Vector3();
+
+// ------------------------------------------------------------------ flow
+function startSuitUp(id: MissionId) {
+  missionId = id;
+  ws.setShowOff(false);
+  missionsEl.classList.add('hide');
+  wsUI.classList.add('hide');
+  screen = 'suitup';
+  bubble.style.opacity = '0';
+  sfx.music('suitup', { loop: false, fade: 0.4 }); sfx.musicLevel(1); sfx.voiceRoom(0.35);
+  const skipHint = input.lastDevice === 'pad' ? 'Press A to skip' : isTouch ? 'Tap to skip' : 'Press Space to skip';
+  cine = new SuitUp(ws, loadout, { player: PLAYER, scale, skipHint, onFinish: () => {
+    // white flash covers the cut from the hangar to the sky
+    whiteout.style.transition = 'none'; whiteout.style.opacity = '1';
+    cine?.dispose(); cine = null;
+    seenShow++; store.set('shows', seenShow);
+    startFlight(id);
+    requestAnimationFrame(() => requestAnimationFrame(() => { whiteout.style.transition = 'opacity .8s ease-out'; whiteout.style.opacity = '0'; }));
+  } });
+}
+document.addEventListener('pointerdown', () => { if (screen === 'suitup' && cine) cine.skip(); });
+// iPad Safari can suspend sound (phone call, app switch): any touch or key wakes it again
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { if (sfx.ctx && sfx.ctx.state !== 'running') void sfx.ctx.resume(); });
+
+function ensureWorld() {
+  if (world) return;
+  flightScene = new THREE.Scene();
+  world = buildWorld(flightScene, quality, skyId);
+  buildRange(world);
+}
+
+function startFlight(id: MissionId) {
+  ensureWorld();
+  disposeFlight();
+  missionId = id;
+  const st = computeStats(loadout, scale);
+  flightSuit = new Suit();
+  flightSuit.setLoadout(loadout);
+  flightSuit.root.scale.setScalar(scale);
+  flightSuit.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.ShaderMaterial).isShaderMaterial) m.castShadow = true; });
+  world!.setSky(skyId);
+  sfx.setRain(world!.env.p.rain);
+  pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
+  pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
+  mission = new Mission(id, world!, flightScene, pilot);
+  resultT = -1;
+  screen = 'flight';
+  hud.classList.remove('hide');
+  setFly(true);
+  showTouch(true);
+  updateFlightHints();
+  sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
+  sfx.ambience('hum', 0);
+  sfx.music(id === 'free' ? 'theme' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
+  worldSfx.reset();
+  if (world!.env.p.rain) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 3500);
+  const m = MISSIONS.find((x) => x.id === id)!;
+  const flyKey = input.lastDevice === 'pad' ? 'Hold RT to fly!' : input.lastDevice === 'keys' ? 'Hold SPACE to fly!' : '';
+  const goal = id === 'race' ? 'Fly through the rings!' : id === 'rescue' ? 'Find the red beacons!' : id === 'range' ? 'Pop all the targets!' : 'Explore the islands!';
+  if (flyKey) mission.say(flyKey, 3.5, 'r_' + id); else mission.say(goal, 3, 'r_' + id);
+  showFlash(m.name.toUpperCase(), 1.2);
+  resize();
+}
+
+function disposeFlight() {
+  if (mission) { mission.dispose(); mission = null; }
+  if (pilot) { pilot.dispose(); pilot = null; }
+  if (flightSuit) { flightSuit.dispose(); flightSuit = null; }
+  sfx.stopEngine();
+  sfx.setRain(0);
+}
+
+function endFlight() {
+  disposeFlight();
+  sfx.music('workshop', { fade: 1.5 }); sfx.musicLevel(1);
+  hud.classList.add('hide');
+  showTouch(false);
+  resultsEl.classList.add('hide');
+  // rebuild the workshop suit fully dressed
+  ws.suit.stripAll();
+  ws.suit.setLoadout(loadout);
+  ws.suit.setPose('stand');
+  enterWorkshop();
+  const bi = Math.floor(Math.random() * 3);
+  say(['Welcome back! Want to try a different suit?', 'Nice flying! Swap some parts and go again?', 'That was awesome! What shall we build next?'][bi], 4, 'r_back' + (bi + 1));
+  sfx.ambienceOff(); hangarSounds();
+}
+
+function enterWorkshop() {
+  screen = 'workshop';
+  wsUI.classList.remove('hide');
+  renderTabs(); renderOpts(); renderStats(); focusCam();
+}
+
+function updateFlightHints() {
+  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + (loadout.weapon !== 'none' ? padHint('X', 'x', 'fire') : '') + padHint('LT', '', 'brake') + padHint('Y', 'y', 'camera') + padHint('☰', '', 'pause');
+  else if (isTouch) flightHints.innerHTML = '';
+  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + (loadout.weapon !== 'none' ? padHint('F', '', 'fire') : '') + padHint('B', '', 'brake') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
+}
+
+// ------------------------------------------------------------------ resize / loop
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  post.setSize(w, h, renderer.getPixelRatio());
+  if (ws) { ws.resize(w, h); ws.screenShift = w / h > 1.3 ? 0.07 : 0; }
+  flightCam.aspect = w / h; flightCam.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+addEventListener('orientationchange', () => setTimeout(resize, 200));
+
+let lastDevice = input.lastDevice;
+const clock = new THREE.Clock();
+let simulating = false;
+// automatic resolution: if the frame rate stays low, drop the pixel ratio one step (never raises it again,
+// so it can't keep switching back and forth)
+const maxPR = Math.min(devicePixelRatio, quality === 'high' ? 1.5 : 1.25);
+let prNow = maxPR, perfAcc = 0, perfN = 0, perfLow = 0;
+function autoRes(raw: number) {
+  if (TEST || document.hidden || raw > 0.25 || (screen !== 'flight' && screen !== 'workshop')) { perfAcc = 0; perfN = 0; return; }
+  perfAcc += raw; perfN++;
+  if (perfAcc < 3) return;
+  const avg = perfAcc / perfN; perfAcc = 0; perfN = 0;
+  perfLow = avg > 1 / 38 ? perfLow + 1 : 0;
+  if (perfLow < 2 || prNow <= 0.75) return;
+  perfLow = 0;
+  prNow = Math.max(0.75, prNow - 0.25);
+  renderer.setPixelRatio(prNow); resize();
+}
+function frame() {
+  requestAnimationFrame(frame);
+  const raw = clock.getDelta();
+  autoRes(raw);
+  const dt = Math.min(0.05, raw);
+  frameDt = dt;
+  if (!simulating) step(dt);
+}
+const realRender = renderer.render.bind(renderer);
+function step(dt: number) {
+  suitTime.value += dt;
+  input.poll(dt);
+  const acts = input.pressed();
+  if (input.lastDevice !== lastDevice) {
+    lastDevice = input.lastDevice;
+    if (screen === 'flight') { updateFlightHints(); showTouch(true); }
+  }
+  if (flashT > 0) { flashT -= dt; if (flashT <= 0) flash.classList.remove('on'); }
+
+  if (screen === 'title') {
+    for (const a of acts) if (a === 'ok' || a === 'start') startGame();
+    return;
+  }
+  if (screen === 'suitup' && cine) {
+    for (const a of acts) if (a === 'ok' || a === 'back' || a === 'start' || a === 'fire' || a === 'boost') { cine.skip(); break; }
+    cine.update(dt);
+    cine?.render(renderer, (sc, cam) => draw(sc, cam, cineFx));
+    return;
+  }
+  if (screen === 'workshop' || screen === 'missions' || screen === 'suitup') {
+    if (screen === 'workshop') {
+      for (const a of acts) {
+        if (a === 'up') { sfx.click(); selectTab(tabIdx - 1); }
+        else if (a === 'down') { sfx.click(); selectTab(tabIdx + 1); }
+        else if (a === 'left') cycleOption(-1);
+        else if (a === 'right') cycleOption(1);
+        else if (a === 'lb') cyclePreset(-1);
+        else if (a === 'rb') cyclePreset(1);
+        else if (a === 'ok' || a === 'start') { sfx.click(); openMissions(); break; }
+        else if (a === 'cam') toggleShowOff();
+      }
+      const s = input.state;
+      if (Math.abs(s.rx) > 0.1 || Math.abs(s.ry) > 0.1) ws.drag(s.rx * 0.9, -s.ry * dt * 0.8);
+      bubbleT -= dt;
+      if (bubbleT < 0) bubble.style.opacity = '0';
+      const hp = ws.helperScreenPos(innerWidth, innerHeight);
+      bubble.style.left = Math.max(110, Math.min(innerWidth - 330, hp.x + 70)) + 'px';
+      bubble.style.top = Math.max(110, hp.y) + 'px';
+    } else if (screen === 'missions') {
+      for (const a of acts) missionMenu.handle(a);
+    }
+    ws.update(dt);
+    if (screen === 'workshop') showBtn.classList.toggle('on', ws.showing);
+    wsFx.dof = ws.dof; wsFx.focus = ws.focusDist;
+    draw(ws.scene, ws.camera);
+    return;
+  }
+  if (screen === 'pause') {
+    for (const a of acts) { if (a === 'start') { closePause(); break; } pauseMenu.handle(a); }
+    fx.speed = 0; for (const h of fx.heat) h.w = 0;
+    draw(flightScene, flightCam, fx);
+    return;
+  }
+  // flight / results
+  if (screen === 'results') for (const a of acts) resultsMenu.handle(a);
+  if (pilot && mission && world) {
+    if (screen === 'flight') {
+      for (const a of acts) {
+        if (a === 'start') { openPause(); break; }
+        if (a === 'cam') pilot.toggleCam();
+      }
+    }
+    if (screen === 'flight' || screen === 'results') {
+      pilot.fire(screen === 'flight' && input.state.fire);
+      pilot.update(dt, world.boxes);
+      flightSuit!.update(dt);
+      world.update(dt, flightCam, pilot.pos, pilot.vel);
+      const st = mission.update(dt);
+      // HUD
+      (objEl.children[0] as HTMLElement).textContent = st.title;
+      (objEl.children[1] as HTMLElement).textContent = st.progress;
+      (objEl.children[2] as HTMLElement).textContent = st.capacity && missionId === 'rescue' ? `Carrying ${st.carried}/${st.capacity}` : '';
+      timerEl.textContent = missionId === 'free' ? '' : fmt(st.time);
+      hintEl.textContent = st.hint;
+      (gauge.querySelector('.spd') as HTMLElement).innerHTML = pilot.kmh + '<small>KM/H</small>';
+      const bb = gauge.querySelector('#boostbar') as HTMLElement;
+      (bb.firstChild as HTMLElement).style.transform = `scaleX(${pilot.boostTank.toFixed(3)})`;
+      bb.classList.toggle('low', pilot.boostTank < 0.25);
+      drawMap();
+      worldSfx.update(dt, pilot, mission, world);
+      if (st.done && screen === 'flight') {
+        if (resultT < 0) { resultT = 1.6; showFlash(missionId === 'range' ? 'ALL CLEAR!' : missionId === 'rescue' ? 'EVERYONE SAFE!' : 'FINISH!', 1.4); }
+      }
+      if (resultT > 0 && screen === 'flight') { resultT -= dt; if (resultT <= 0) openResults(); }
+    }
+    // picture effects from the flight
+    const ep = world.env.p;
+    fx.speed += (pilot.fxSpeed - fx.speed) * (1 - Math.exp(-dt * 4));
+    fx.mist = Math.min(0.92, pilot.mist * 0.95);
+    fx.mistCol.set(ep.cloud);
+    for (let i = 0; i < 4; i++) fx.heat[i].copy(pilot.heat[i]);
+    fx.sunWorld = world.env.sunDir; fx.glare = ep.glare; fx.sunCol.set(ep.sunCol);
+    fx.bloom = ep.bloom; fx.bloomT = 1.35;
+    fx.flash = Math.max(0, fx.flash - dt * 2.5);
+    draw(flightScene, flightCam, fx);
+  }
+}
+
+function startGame() {
+  sfx.unlock();
+  sfx.music('workshop', { fade: 2.5 });
+  title.remove();
+  enterWorkshop();
+  say(`Hi ${PLAYER}! I'm Rivet. Pick suit parts and I'll bolt them on. Then hit LAUNCH!`, 6, 'r_hi');
+  hangarSounds();
+}
+
+// ------------------------------------------------------------------ boot
+async function boot() {
+  input.init();
+  if (isTouch) input.lastDevice = 'touch';
+  await loadSuitLibrary();
+  titleStatus.textContent = 'Building the hangar…';
+  await new Promise((r) => setTimeout(r, 30));
+  await loadProps();
+  await loadWorkshopProps();
+  ws = new Workshop();
+  ws.labelFor = (slot) => optionOf(slot, loadout[slot]).name;
+  setScale(scale);
+  ws.suit.setLoadout(loadout);
+  resize();
+  titleStatus.textContent = 'Building the islands…';
+  await new Promise((r) => setTimeout(r, 30));
+  ensureWorld();
+  drawMapBase();
+  // warm up shaders by rendering both scenes once
+  renderer.compile(ws.scene, ws.camera);
+  draw(ws.scene, ws.camera);
+  flightCam.position.copy(world!.hangarDoor).add(new THREE.Vector3(0, 5, 20)); flightCam.lookAt(world!.hangarDoor);
+  renderer.compile(flightScene, flightCam);
+  titleStatus.textContent = '';
+  const go = el('button', 'btn red', 'START', title);
+  el('div', 'who', `A suit lab for ${PLAYER} · controller, touch or keyboard`, title);
+  go.onclick = () => startGame();
+  // first touch on the title screen starts the theme tune (browsers need a gesture for sound)
+  const titleTune = () => { if (screen !== 'title') return; sfx.unlock(); sfx.music('theme', { fade: 1 }); };
+  title.addEventListener('pointerdown', titleTune, { once: true }); addEventListener('keydown', titleTune, { once: true });
+  requestAnimationFrame(frame);
+  if (TEST) {
+    (window as any).__sf = {
+      get screen() { return screen; }, get pilot() { return pilot; }, get mission() { return mission; }, get loadout() { return loadout; },
+      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, openPause, openResults, input,
+      renderer, post, get world() { return world; }, get fx() { return fx; }, sfx, Raycaster: THREE.Raycaster,
+      /** jump the suit-up show to time t (game paused afterwards until unfreeze) */
+      cineTo(t: number) {
+        simulating = true;
+        while (cine && !cine.done && cine.t < t) cine.update(1 / 30);
+        if (cine) cine.render(renderer, (sc, cam) => draw(sc, cam, cineFx));
+      },
+      unfreeze() { simulating = false; },
+      /** run the game for `secs` of game time without drawing; bot() is called before each step */
+      sim(secs: number, bot?: () => void) {
+        simulating = true; renderer.render = () => {};
+        try { for (let t = 0; t < secs; t += 1 / 30) { bot?.(); step(1 / 30); if (screen === 'results') break; } }
+        finally { renderer.render = realRender; simulating = false; }
+      },
+    };
+    if (params.has('go')) startGame();
+  }
+}
+boot().catch((e) => { titleStatus.textContent = 'Oops, something went wrong: ' + (e?.message || e); console.error(e); });
+void RANGE_CENTRE;
