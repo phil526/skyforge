@@ -3,7 +3,7 @@
 
 export type Action =
   | 'up' | 'down' | 'left' | 'right'
-  | 'ok' | 'back' | 'start' | 'cam' | 'lb' | 'rb' | 'boost' | 'fire';
+  | 'ok' | 'back' | 'start' | 'cam' | 'lb' | 'rb' | 'boost' | 'fire' | 'roll';
 
 export interface Sticks {
   lx: number; ly: number; // left stick, ly +1 = up
@@ -40,7 +40,7 @@ class Input {
         ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down',
         ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
         Enter: 'ok', Space: 'ok', Escape: 'back', Backspace: 'back', KeyC: 'cam',
-        KeyQ: 'lb', KeyE: 'rb', KeyP: 'start', ShiftLeft: 'boost', ShiftRight: 'boost', KeyF: 'fire',
+        KeyQ: 'lb', KeyE: 'rb', KeyP: 'start', ShiftLeft: 'boost', ShiftRight: 'boost', KeyF: 'fire', KeyR: 'roll',
       };
       const a = map[e.code];
       if (a) this.queue.push(a);
@@ -82,7 +82,7 @@ class Input {
       thrust = Math.max(thrust, rt);
       brake = Math.max(brake, lt);
       if (b(0) > 0.5) boost = true; // A = boost
-      if (b(2) > 0.5 || b(5) > 0.5) fire = true; // X or RB = fire
+      if (b(2) > 0.5) fire = true; // X = fire (LB = homing missiles, RB = big laser, as actions)
       // menu edges with repeat
       const edge = (name: string, on: boolean, act: Action, repeat = false) => {
         const was = this.padPrev[name];
@@ -99,11 +99,11 @@ class Input {
       edge('right', b(15) > 0.5 || (ax[0] || 0) > 0.6, 'right', true);
       edge('a', b(0) > 0.5, 'ok');
       edge('b', b(1) > 0.5, 'back');
+      edge('broll', b(1) > 0.5, 'roll'); // B = barrel roll in flight
       edge('y', b(3) > 0.5, 'cam');
       edge('x', b(2) > 0.5, 'fire');
       edge('lb', b(4) > 0.5, 'lb');
       edge('rb', b(5) > 0.5, 'rb');
-      edge('rbf', b(5) > 0.5, 'fire');
       edge('start', b(9) > 0.5 || b(8) > 0.5, 'start');
       break; // first pad only
     }

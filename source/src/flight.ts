@@ -37,6 +37,11 @@ export interface Target {
 
 interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean }
 
+const ROLL_TIME = 0.6;
+/** special attacks every suit has: a homing-missile volley and the big chest laser (seconds) */
+export const MISSILE_CD = 4, MEGA_CD = 7;
+const MEGA_CHARGE = 0.35, MEGA_FIRE = 1.15, MEGA_LEN = 300;
+
 export class Pilot {
   suit: Suit;
   pos = new THREE.Vector3();
@@ -49,6 +54,13 @@ export class Pilot {
   boostTank = 1;    // 0..1
   boosting = false;
   boomed = false;
+  /** boost is locked out after the tank runs dry until it refills a bit (stops on/off flicker) */
+  private boostLock = false;
+  /** barrel roll: time into the roll (<0 = not rolling), direction (+1 right, -1 left) */
+  private missileCd = 0; private megaCd = 0; private megaT = -1;
+  private volley: { t: number; dir: THREE.Vector3; target?: Target; side: number }[] = [];
+  private mega: THREE.Group | null = null; private megaGlow: THREE.Mesh | null = null;
+  private rollT = -1; private rollDir = 1; private rollCd = 0; private lastSide = 1; rollA = 0;
   landed = false;
   params: ReturnType<typeof flightParams>;
   gadget: string;
@@ -168,15 +180,15 @@ export class Pilot {
     }
   }
 
-  private pickTarget(from: THREE.Vector3, fwd: THREE.Vector3, n: number): Target[] {
+  private pickTarget(from: THREE.Vector3, fwd: THREE.Vector3, n: number, cone = 0.35, range = 150): Target[] {
     const list: { t: Target; score: number }[] = [];
     for (const t of this.targets) {
       if (!t.alive) continue;
       tmpV.copy(t.obj.position).sub(from);
       const d = tmpV.length();
-      if (d > 150 || d < 2) continue;
+      if (d > range || d < 2) continue;
       const ang = tmpV.normalize().angleTo(fwd);
-      if (ang > 0.35) continue;
+      if (ang > cone) continue;
       list.push({ t, score: ang * 3 + d / 300 });
     }
     list.sort((a, b) => a.score - b.score);
@@ -279,6 +291,112 @@ export class Pilot {
     this.vapours.push({ m, t: 0 });
   }
 
+  /** Barrel roll the way you are steering (or the way you last steered). */
+  roll() {
+    if (this.rollT >= 0 || this.rollCd > 0 || this.landed) return false;
+    const lx = input.state.lx;
+    this.rollDir = Math.abs(lx) > 0.2 ? Math.sign(lx) : this.lastSide;
+    this.rollT = 0; this.rollCd = ROLL_TIME + 0.25;
+    sfx.flyby(this.rollDir, Math.min(1, this.speed / 60));
+    return true;
+  }
+  get rolling() { return this.rollT >= 0; }
+
+  /** 0..1 how recharged the special attacks are (for the button fill) */
+  get missileReady() { return 1 - Math.max(0, this.missileCd) / MISSILE_CD; }
+  get megaReady() { return this.megaT >= 0 ? 0 : 1 - Math.max(0, this.megaCd) / MEGA_CD; }
+
+  /** Homing-missile volley: six missiles that lock on to the targets ahead (fly on and pop if none). */
+  homingMissiles() {
+    if (this.missileCd > 0 || this.landed) return false;
+    this.missileCd = MISSILE_CD;
+    const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
+    const aim = this.pickTarget(this.pos, fwd, 6, 0.9, 240);
+    for (let i = 0; i < 6; i++) {
+      const side = i % 2 ? 1 : -1;
+      const dir = fwd.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.4 + Math.random() * 0.35, (Math.random() - 0.5) * 0.5)).normalize();
+      this.volley.push({ t: i * 0.08, dir, target: aim.length ? aim[i % aim.length] : undefined, side });
+    }
+    this.punchT = 0.4;
+    sfx.whoosh(); sfx.blip(1400, 0.08);
+    this.word('LOCK ON!', this.pos.clone().addScaledVector(fwd, 8).add(new THREE.Vector3(0, 2, 0)), { size: 40, fill: '#ffb347', burst: '#ff5a2a' }, true);
+    return true;
+  }
+
+  /** The big laser: a short charge, then a huge beam from the chest core that hits everything along it. */
+  bigLaser() {
+    if (this.megaCd > 0 || this.megaT >= 0) return false;
+    this.megaT = 0; this.megaCd = MEGA_CD;
+    sfx.powerHum(MEGA_CHARGE);
+    if (!this.mega) {
+      const g = new THREE.Group();
+      const add = (r: number, color: string, op: number, k: number) => {
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, 16, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k), transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+        m.geometry.translate(0, 0.5, 0); g.add(m);
+      };
+      add(0.6, '#1fb8ff', 0.2, 0.8); add(0.32, '#5fefff', 0.45, 0.9); add(0.11, '#e8ffff', 1, 1.4);
+      this.mega = g;
+      this.megaGlow = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color('#aef9ff').multiplyScalar(1.3), transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false }));
+    }
+    this.mega.visible = false; this.scene.add(this.mega, this.megaGlow!);
+    return true;
+  }
+
+  private updateSpecials(dt: number) {
+    this.missileCd -= dt; this.megaCd -= dt;
+    // missiles leave one after another, from alternate shoulders
+    for (let i = this.volley.length - 1; i >= 0; i--) {
+      const v = this.volley[i]; v.t -= dt;
+      if (v.t > 0) continue;
+      const right = tmpV.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+      const p = this.pos.clone().addScaledVector(right, v.side * 0.5 * this.scale).add(new THREE.Vector3(0, 0.4 * this.scale, 0));
+      this.launch('missile', p, v.dir.clone().multiplyScalar(45 + this.speed), v.target);
+      this.volley.splice(i, 1);
+    }
+    if (this.megaT < 0 || !this.mega || !this.megaGlow) return;
+    this.megaT += dt;
+    const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
+    const from = this.pos.clone().addScaledVector(fwd, 0.7 * this.scale);
+    const sc = this.scale;
+    this.punchT = 0.3;
+    this.megaGlow.position.copy(from);
+    if (this.megaT < MEGA_CHARGE) {
+      // charging: a glow swells at the chest core
+      const k = this.megaT / MEGA_CHARGE;
+      this.megaGlow.scale.setScalar((0.1 + k * 0.45) * sc * (1 + Math.sin(this.t * 60) * 0.1));
+      return;
+    }
+    const ft = this.megaT - MEGA_CHARGE;
+    if (!this.mega.visible) {
+      this.mega.visible = true; this.shake = 0.7;
+      sfx.bassHit(1.2); sfx.zap(); sfx.rumble(MEGA_FIRE);
+      this.word('KZZZAAAP!', from.clone().addScaledVector(fwd, 10).add(new THREE.Vector3(0, 2.5, 0)), { size: 58, fill: '#e9fdff', burst: '#1fd8ff' }, true);
+    }
+    // the beam stops where it meets the ground
+    let len = MEGA_LEN;
+    for (let d = 10; d < MEGA_LEN; d += 8) {
+      const q = tmpV2.copy(from).addScaledVector(fwd, d);
+      if (q.y < Math.max(0, this.world.groundAt(q.x, q.z))) { len = d; break; }
+    }
+    const fade = ft < 0.12 ? ft / 0.12 : ft > MEGA_FIRE - 0.25 ? Math.max(0, (MEGA_FIRE - ft) / 0.25) : 1;
+    const w = sc * fade * (1 + Math.sin(this.t * 45) * 0.08);
+    this.mega.position.copy(from);
+    this.mega.quaternion.setFromUnitVectors(UP, fwd);
+    this.mega.scale.set(w, len, w);
+    this.megaGlow.scale.setScalar(0.45 * w + 0.01);
+    this.shake = Math.max(this.shake, 0.25 * fade);
+    // everything within the beam pops
+    const end = from.clone().addScaledVector(fwd, len);
+    const seg = new THREE.Line3(from, end), close = new THREE.Vector3();
+    for (const t of this.targets) {
+      if (!t.alive) continue;
+      seg.closestPointToPoint(t.obj.position, true, close);
+      if (close.distanceTo(t.obj.position) < t.radius + 2.2 * sc) this.hit(t);
+    }
+    if (Math.random() < 0.6) this.particles.burst(end, 4, 10, new THREE.Color('#9ff8ff'), 0.9, 0.4);
+    if (ft >= MEGA_FIRE) { this.megaT = -1; this.mega.removeFromParent(); this.megaGlow.removeFromParent(); }
+  }
+
   update(dt: number, boxes: Box[]) {
     this.t += dt;
     this.wordCd -= dt;
@@ -286,12 +404,13 @@ export class Pilot {
     const s = input.state;
     const P = this.params;
     // --- boost
-    const wantBoost = s.boost && this.boostTank > 0.02 && (s.thrust > 0.1 || this.speed > 8);
+    if (this.boostTank <= 0.02) this.boostLock = true;
+    else if (this.boostTank > 0.25 || !s.boost) this.boostLock = false;
+    const wantBoost = s.boost && !this.boostLock && (s.thrust > 0.1 || this.speed > 8);
     if (wantBoost && !this.boosting) { sfx.whoosh(); if (this.t - this.boostSaidT > 60) { this.boostSaidT = this.t; sfx.speak('c_boost'); } }
     this.boosting = wantBoost;
     if (this.boosting) this.boostTank = Math.max(0, this.boostTank - dt / P.boostTank);
     else this.boostTank = Math.min(1, this.boostTank + dt / (P.boostTank * 1.6));
-    if (!this.boosting) this.boomed = false;
     // --- speed
     const thrust = this.boosting ? 1 : s.thrust;
     let target = thrust * P.topSpeed * (this.boosting ? P.boostMult : 1);
@@ -299,8 +418,11 @@ export class Pilot {
     if (s.brake > 0.1) target = 0;
     const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (s.brake > 0.1 ? 60 : 14);
     this.speed += Math.sign(target - this.speed) * Math.min(Math.abs(target - this.speed), rate * dt);
-    // sonic boom when hitting full boost speed
-    if (this.boosting && !this.boomed && this.speed > P.topSpeed * P.boostMult * 0.93) {
+    // sonic boom: one boom each time you break through the boom speed; it re-arms only once you
+    // have slowed well below it (not just when boost flickers off)
+    const boomSpeed = P.topSpeed * P.boostMult * 0.93;
+    if (this.boomed && this.speed < boomSpeed * 0.8) this.boomed = false;
+    if (this.boosting && !this.boomed && this.speed > boomSpeed) {
       this.boomed = true; this.shake = 0.8;
       this.waves.spawn(this.pos.clone(), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.forward()), '#ffffff', 14, 0.7);
       this.waves.spawn(this.pos.clone(), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.forward()), '#40f2ff', 9, 0.5);
@@ -327,6 +449,18 @@ export class Pilot {
     desired.y += vy;
     if (!flying && this.landed) desired.y = Math.max(0, desired.y);
     this.vel.lerp(desired, 1 - Math.exp(-dt * 6));
+    // barrel roll: a quick sideways dodge while the suit spins once around
+    if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
+    this.rollCd -= dt;
+    if (this.rollT >= 0) {
+      this.rollT += dt;
+      const u = Math.min(1, this.rollT / ROLL_TIME);
+      this.rollA = -this.rollDir * Math.PI * 2 * (u * u * (3 - 2 * u));
+      const side = Math.sin(u * Math.PI) * 16 * this.scale * this.rollDir;
+      // the move toward 'desired' above pulls sideways speed back each frame, so this settles at about `side` m/s
+      this.vel.x += -Math.cos(this.yaw) * side * dt * 6; this.vel.z += Math.sin(this.yaw) * side * dt * 6;
+      if (u >= 1) { this.rollT = -1; this.rollA = 0; }
+    }
     this.pos.addScaledVector(this.vel, dt);
     // world limits
     const ground = Math.max(this.world.groundAt(this.pos.x, this.pos.z), 0);
@@ -362,13 +496,14 @@ export class Pilot {
     q.multiply(tmpQ.setFromAxisAngle(new THREE.Vector3(1, 0, 0), tiltAng));
     q.multiply(tmpQ.setFromAxisAngle(UP, this.bank * this.tilt));
     q.multiply(tmpQ.setFromAxisAngle(new THREE.Vector3(0, 0, 1), this.bank * (1 - this.tilt) * 0.5));
+    if (this.rollA) q.multiply(tmpQ.setFromAxisAngle(new THREE.Vector3(0, this.tilt, 1 - this.tilt).normalize(), this.rollA));
     // keep the suit's middle at pos (root origin is at the feet)
     const mid = new THREE.Vector3(0, 1.0 * this.scale, 0).applyQuaternion(q);
     this.suit.root.position.copy(this.pos).sub(mid);
     this.suit.root.position.y += (1 - this.tilt) * Math.sin(this.t * 2.2) * 0.06;
     // pose
     let pose: Pose = this.landed ? POSES.stand : this.tilt > 0.5 ? POSES.fly : POSES.hover;
-    if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets')) pose = { ...pose, ...POSES.punch };
+    if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets' || this.megaT >= 0)) pose = { ...pose, ...POSES.punch };
     this.suit.setPose(pose);
     this.suit.setFlames(this.landed ? 0 : Math.max(0.25, thrust, this.tilt * 0.5), this.boosting, this.t);
     this.suit.update(dt);
@@ -394,6 +529,7 @@ export class Pilot {
       }
     }
     this.effects(dt, thrust);
+    this.updateSpecials(dt);
     // --- shots
     for (let i = this.shots.length - 1; i >= 0; i--) {
       const sh = this.shots[i];
@@ -584,6 +720,7 @@ export class Pilot {
     for (const v of this.vapours) v.m.removeFromParent();
     for (const s of this.shots) s.obj.removeFromParent();
     for (const b of this.beams) b.m.removeFromParent();
+    this.mega?.removeFromParent(); this.megaGlow?.removeFromParent(); this.volley.length = 0;
     this.suit.joints.head.visible = true;
   }
 }

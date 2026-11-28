@@ -30,6 +30,13 @@ const sp = await p.evaluate(() => window.__sf.pilot.speed);
 await press(2, 300);
 await p.screenshot({ path: '/tmp/claude-0/shots/pad-flight.png' });
 console.log('flying speed', sp.toFixed(1), 'shots', await p.evaluate(() => window.__sf.pilot.shots.length + window.__sf.pilot.targets.filter(t=>!t.alive).length));
+// specials: B barrel roll (steering right), LB homing missiles, RB big laser
+await p.evaluate(() => { window.__pad.axes[0] = 0.6; });
+await press(1, 60); const rolled = await p.evaluate(() => window.__sf.pilot.rolling);
+await press(4); const missiles = await p.evaluate(() => window.__sf.pilot.missileReady < 1);
+await press(5); const laser = await p.evaluate(() => window.__sf.pilot.megaReady < 1);
+console.log('pad B roll', rolled, '| LB missiles', missiles, '| RB big laser', laser, '| still flying', (await S()).screen);
+await p.waitForTimeout(1500);
 await press(9); console.log('start -> pause', await S());
 await p.screenshot({ path: '/tmp/claude-0/shots/pad-pause.png' });
 await press(13); await press(13); await press(13); await press(0); console.log('back to workshop', await S());
