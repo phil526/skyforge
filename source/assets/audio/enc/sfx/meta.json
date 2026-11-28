@@ -1,0 +1,56 @@
+{
+"eng_jet": {
+"loop": 6.5,
+"pad": 0.3
+},
+"eng_rocket": {
+"loop": 6.0,
+"pad": 0.3
+},
+"eng_turbine": {
+"loop": 2.2,
+"pad": 0.3
+},
+"wind": {
+"loop": 14.0,
+"pad": 0.3
+},
+"waves": {
+"loop": 16.0,
+"pad": 0.3
+},
+"traffic": {
+"loop": 12.0,
+"pad": 0.3
+},
+"rain": {
+"loop": 12.0,
+"pad": 0.3
+},
+"hum": {
+"loop": 14.0,
+"pad": 0.3
+},
+"gull1": {},
+"gull2": {},
+"horn": {},
+"thunder1": {},
+"thunder2": {},
+"cheer1": {},
+"cheer2": {},
+"pop1": {},
+"pop2": {},
+"clank1": {},
+"clank2": {},
+"boom1": {},
+"boom2": {},
+"whoosh1": {},
+"whoosh2": {},
+"sonic": {},
+"clamp": {},
+"hiss": {},
+"door": {},
+"splash": {},
+"fanfare": {},
+"tada": {}
+}

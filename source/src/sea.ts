@@ -1,0 +1,139 @@
+import * as THREE from 'three';
+import { SkyPreset } from './env';
+
+// Comic sea: rolling swell, toon-banded light, sun glints, turquoise shallows and foam lines
+// along every beach (from a baked depth map), plus foam wakes behind boats and the suit.
+
+const N_WAKE = 40;
+
+export class Sea {
+  mesh: THREE.Mesh;
+  private u: Record<string, THREE.IUniform>;
+  private wakes: THREE.Vector4[] = [];
+  private wi = 0;
+  private cell: number;
+
+  constructor(heightAt: (x: number, z: number) => number, half: number, quality: 'low' | 'high') {
+    // depth map: 0 = land / beach, 1 = 20 m deep or more
+    const R = quality === 'high' ? 320 : 224;
+    const data = new Uint8Array(R * R);
+    for (let j = 0; j < R; j++) for (let i = 0; i < R; i++) {
+      const x = -half + (i + 0.5) / R * half * 2, z = -half + (j + 0.5) / R * half * 2;
+      const h = heightAt(x, z);
+      data[j * R + i] = Math.round(Math.max(0, Math.min(1, -h / 20)) * 255);
+    }
+    const depthTex = new THREE.DataTexture(data, R, R, THREE.RedFormat, THREE.UnsignedByteType);
+    depthTex.minFilter = depthTex.magFilter = THREE.LinearFilter; depthTex.wrapS = depthTex.wrapT = THREE.ClampToEdgeWrapping;
+    depthTex.needsUpdate = true;
+    for (let i = 0; i < N_WAKE; i++) this.wakes.push(new THREE.Vector4(0, 0, 1, 0));
+    this.u = {
+      time: { value: 0 }, depthTex: { value: depthTex }, halfW: { value: half },
+      deep: { value: new THREE.Color() }, shallow: { value: new THREE.Color() }, skyC: { value: new THREE.Color() },
+      sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color() },
+      fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1500 },
+      wakes: { value: this.wakes }, chop: { value: 1 },
+    };
+    const SEG = quality === 'high' ? 180 : 110;
+    // a grid that is dense near the middle and stretches out to the horizon
+    const HALF = 3200;
+    const g = new THREE.PlaneGeometry(2, 2, SEG, SEG); g.rotateX(-Math.PI / 2);
+    const gp = g.getAttribute('position') as THREE.BufferAttribute;
+    const warp = (u: number) => HALF * u * (0.3 + 0.7 * u * u);
+    for (let i = 0; i < gp.count; i++) { gp.setX(i, warp(gp.getX(i))); gp.setZ(i, warp(gp.getZ(i))); }
+    this.cell = HALF * 0.3 * 2 / SEG;
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.u,
+      vertexShader: `
+        uniform float time; uniform float chop; varying vec3 vW; varying vec3 vN; varying float vCrest;
+        vec3 wave(vec2 p, vec2 dir, float len, float amp, float spd, inout vec3 n) {
+          float k = 6.2831 / len; float f = k * (dot(dir, p) - spd * time);
+          n.x -= dir.x * k * amp * cos(f); n.z -= dir.y * k * amp * cos(f);
+          return vec3(0.0, amp * sin(f), 0.0);
+        }
+        void main(){
+          vec4 w = modelMatrix * vec4(position, 1.0);
+          vec3 n = vec3(0.0, 1.0, 0.0);
+          float fade = 1.0 - smoothstep(500.0, 1100.0, length(w.xz - cameraPosition.xz));
+          vec3 o = vec3(0.0);
+          o += wave(w.xz, normalize(vec2(1.0, 0.35)), 70.0, 0.55 * chop, 6.0, n);
+          o += wave(w.xz, normalize(vec2(-0.4, 1.0)), 44.0, 0.35 * chop, 5.0, n);
+          o += wave(w.xz, normalize(vec2(0.8, -0.7)), 31.0, 0.2 * chop, 4.2, n);
+          w.y += o.y * fade;
+          vCrest = o.y / (1.1 * chop + 0.01);
+          vW = w.xyz; vN = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(n), fade));
+          gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
+      fragmentShader: `
+        uniform float time; uniform sampler2D depthTex; uniform float halfW; uniform vec3 deep; uniform vec3 shallow; uniform vec3 skyC;
+        uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; uniform vec4 wakes[${N_WAKE}]; uniform float chop;
+        varying vec3 vW; varying vec3 vN; varying float vCrest;
+        float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+          return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
+        void main(){
+          vec2 uv = (vW.xz + halfW) / (2.0 * halfW);
+          float depth = (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? 1.0 : texture2D(depthTex, uv).r;
+          float dist = length(vW - cameraPosition);
+          // ripples
+          vec2 rp = vW.xz * 0.18;
+          float r1 = noise(rp + vec2(time * 0.6, time * 0.3)), r2 = noise(rp * 2.3 - vec2(time * 0.4, -time * 0.7));
+          float near = 1.0 - smoothstep(60.0, 380.0, dist);
+          vec3 n = normalize(vN + vec3(r1 - 0.5, 0.0, r2 - 0.5) * 0.35 * near);
+          vec3 V = normalize(cameraPosition - vW);
+          // colour: shallows to deep, light in two toon bands
+          vec3 water = mix(shallow, deep, smoothstep(0.0, 0.55, depth));
+          float ndl = dot(n, sunDir);
+          water *= ndl > 0.35 ? 1.0 : 0.82;
+          float fres = pow(1.0 - max(dot(n, V), 0.0), 4.0);
+          water = mix(water, skyC, clamp(fres * 0.9, 0.0, 0.8));
+          // sun glints: hard comic sparkles
+          vec3 H = normalize(sunDir + V);
+          float spec = pow(max(dot(n, H), 0.0), 220.0);
+          water += sunCol * smoothstep(0.25, 0.6, spec) * 0.9;
+          water += sunCol * smoothstep(0.75, 1.0, max(dot(reflect(-V, n), sunDir), 0.0)) * 0.25;
+          // foam: beach lines that roll in, crests, wakes
+          float shore = 1.0 - smoothstep(0.0, 0.09, depth);
+          float bands = smoothstep(0.55, 0.75, sin(depth * 140.0 - time * 2.4 + noise(vW.xz * 0.08) * 4.0));
+          float foam = shore * (depth < 0.018 ? 1.0 : bands) * step(0.0005, depth + 0.0006);
+          foam = max(foam, smoothstep(0.8, 1.0, vCrest + (r1 - 0.5) * 0.4) * 0.5 * chop * near * step(0.55, r2));
+          for (int i = 0; i < ${N_WAKE}; i++) {
+            vec4 w = wakes[i];
+            if (w.w <= 0.0) continue;
+            float d = length(vW.xz - w.xy) / w.z;
+            foam = max(foam, w.w * (1.0 - smoothstep(0.55, 1.0, d)) * step(0.35, noise(vW.xz * 0.9 + w.xy)) );
+          }
+          vec3 col = mix(water, vec3(1.0), clamp(foam, 0.0, 1.0) * 0.92);
+          float fog = smoothstep(fogNear, fogFar, dist);
+          gl_FragColor = vec4(mix(col, fogC, fog), 1.0);
+        }`,
+    });
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.receiveShadow = false;
+  }
+
+  setSky(p: SkyPreset, sunDir: THREE.Vector3) {
+    const u = this.u;
+    (u.deep.value as THREE.Color).set(p.seaDeep); (u.shallow.value as THREE.Color).set(p.seaShallow); (u.skyC.value as THREE.Color).set(p.seaSky);
+    (u.sunCol.value as THREE.Color).set(p.sunCol).multiplyScalar(p.sunSize > 0 ? 1 : 0.3);
+    (u.fogC.value as THREE.Color).set(p.fog); u.fogNear.value = p.fogNear; u.fogFar.value = p.fogFar;
+    (u.sunDir.value as THREE.Vector3).copy(sunDir);
+    u.chop.value = p.rain ? 1.6 : 1;
+  }
+
+  /** Leave a patch of foam (x, z) of radius r. */
+  wake(x: number, z: number, r: number, s = 1) {
+    const w = this.wakes[this.wi]; this.wi = (this.wi + 1) % N_WAKE;
+    w.set(x, z, r, s);
+  }
+
+  update(dt: number, camPos: THREE.Vector3) {
+    this.u.time.value += dt;
+    const c = this.cell;
+    this.mesh.position.set(Math.round(camPos.x / c) * c, 0, Math.round(camPos.z / c) * c);
+    for (const w of this.wakes) {
+      if (w.w <= 0) continue;
+      w.w -= dt * 0.35; w.z += dt * 1.6;
+    }
+  }
+}
