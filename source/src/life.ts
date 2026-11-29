@@ -60,7 +60,7 @@ export class Life {
     route('boat_sail', 110, 330, 55, 40, 4, 9, 2);
     route('boat_speed', 470, 230, 70, 45, 19, 7);
     route('cargo_ship', -120, 600, 380, 90, 6, 96, 1);
-    route('boat_sail', 560, -620, 60, 45, 5, 9, 4);
+    route('boat_sail', 650, -690, 60, 45, 5, 9, 4);
     route('boat_speed', -300, -40, 70, 90, 16, 7, 3);
     route('boat_fish', 640, -260, 60, 80, 4, 11);
 

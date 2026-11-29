@@ -625,7 +625,7 @@ export class Pilot {
     }
     this.boosting = wantBoost;
     if (this.boosting) this.boostTank = Math.max(0, this.boostTank - dt / P.boostTank);
-    else this.boostTank = Math.min(1, this.boostTank + dt / (P.boostTank * 1.6));
+    else this.boostTank = Math.min(1, this.boostTank + dt / (P.boostTank * 0.8)); // refills as quickly as the old, smaller tank
     // --- speed
     const thrust = this.landed ? 0 : this.boosting ? 1 : s.thrust;
     let target = thrust * P.topSpeed * (this.boosting ? P.boostMult : 1);
