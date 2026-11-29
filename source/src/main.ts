@@ -16,15 +16,24 @@ import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, 
 // ------------------------------------------------------------------ setup
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
-const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+// Edge on Xbox: played on a TV with a controller (?xbox pretends, for testing)
+const isXbox = /Xbox/i.test(navigator.userAgent) || params.has('xbox');
+const isXboxOne = isXbox && !/Series/i.test(navigator.userAgent) && /Xbox One/i.test(navigator.userAgent);
+const isTouch = !isXbox && (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
 const isPhone = isTouch && Math.min(window.screen.width, window.screen.height) < 600;
-const quality: 'low' | 'high' = params.get('q') === 'high' ? 'high' : params.get('q') === 'low' || isPhone ? 'low' : 'high';
+const quality: 'low' | 'high' = params.get('q') === 'high' ? 'high' : params.get('q') === 'low' || isPhone || isXboxOne ? 'low' : 'high';
+if (isXbox) {
+  // TV-safe edges for the HUD, controller hints from the start, and ask Edge for real gamepad input
+  document.body.classList.add('tv', 'has-pad');
+  try { (navigator as unknown as { gamepadInputEmulation?: string }).gamepadInputEmulation = 'gamepad'; } catch { /* not there */ }
+  input.lastDevice = 'pad';
+}
 const PLAYER = 'Ronnie';
 
 const canvas = document.getElementById('gl') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', preserveDrawingBuffer: TEST });
 renderer.localClippingEnabled = true;
-renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 1.5 : 1.25));
+renderer.setPixelRatio(Math.min(devicePixelRatio, isXbox ? 1 : quality === 'high' ? 1.5 : 1.25));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -712,6 +721,10 @@ function resize() {
   flightCam.aspect = w / h; flightCam.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
+// on a TV the menus and HUD are laid out as if the screen were 1280 wide, then scaled up so they read from the sofa
+let uiZoom = 1;
+function tvZoom() { if (!isXbox) return; uiZoom = Math.max(1, Math.min(2, innerWidth / 1280)); (ui.style as unknown as { zoom: string }).zoom = String(uiZoom); }
+tvZoom(); addEventListener('resize', tvZoom);
 addEventListener('orientationchange', () => setTimeout(resize, 200));
 
 let lastDevice = input.lastDevice;
@@ -719,7 +732,8 @@ const clock = new THREE.Clock();
 let simulating = false;
 // automatic resolution: if the frame rate stays low, drop the pixel ratio one step (never raises it again,
 // so it can't keep switching back and forth)
-const maxPR = Math.min(devicePixelRatio, quality === 'high' ? 1.5 : 1.25);
+const maxPR = Math.min(devicePixelRatio, isXbox ? 1 : quality === 'high' ? 1.5 : 1.25);
+const minPR = isXbox ? 0.6 : 0.75;
 let prNow = maxPR, perfAcc = 0, perfN = 0, perfLow = 0;
 function autoRes(raw: number) {
   if (TEST || document.hidden || raw > 0.25 || (screen !== 'flight' && screen !== 'workshop')) { perfAcc = 0; perfN = 0; return; }
@@ -727,9 +741,9 @@ function autoRes(raw: number) {
   if (perfAcc < 3) return;
   const avg = perfAcc / perfN; perfAcc = 0; perfN = 0;
   perfLow = avg > 1 / 38 ? perfLow + 1 : 0;
-  if (perfLow < 2 || prNow <= 0.75) return;
+  if (perfLow < 2 || prNow <= minPR) return;
   perfLow = 0;
-  prNow = Math.max(0.75, prNow - 0.25);
+  prNow = Math.max(minPR, prNow - 0.2);
   renderer.setPixelRatio(prNow); resize();
 }
 function frame() {
@@ -778,8 +792,8 @@ function step(dt: number) {
       bubbleT -= dt;
       if (bubbleT < 0) bubble.style.opacity = '0';
       const hp = ws.helperScreenPos(innerWidth, innerHeight);
-      bubble.style.left = Math.max(110, Math.min(innerWidth - 330, hp.x + 70)) + 'px';
-      bubble.style.top = Math.max(110, hp.y) + 'px';
+      bubble.style.left = Math.max(isXbox ? 160 : 110, Math.min(innerWidth / uiZoom - 330, (hp.x + 70) / uiZoom)) + 'px';
+      bubble.style.top = Math.max(isXbox ? 210 : 110, hp.y / uiZoom) + 'px';
     } else if (screen === 'missions') {
       for (const a of acts) missionMenu.handle(a);
     }
@@ -851,6 +865,11 @@ function step(dt: number) {
 
 function startGame() {
   sfx.unlock();
+  if (isXbox) {
+    // full screen on the TV, and the B button / back gesture can't leave the game by accident
+    try { void document.documentElement.requestFullscreen?.().catch(() => { /* needs a click */ }); } catch { /* */ }
+    try { history.pushState({ rr: 1 }, ''); addEventListener('popstate', () => { try { history.pushState({ rr: 1 }, ''); } catch { /* */ } }); } catch { /* */ }
+  }
   sfx.music('workshop', { fade: 2.5 });
   title.remove();
   enterWorkshop();
@@ -883,7 +902,7 @@ async function boot() {
   renderer.compile(flightScene, flightCam);
   titleStatus.textContent = '';
   const go = el('button', 'btn red', 'START', title);
-  el('div', 'who', `A suit lab for ${PLAYER} · controller, touch or keyboard`, title);
+  el('div', 'who', isXbox ? `A suit lab for ${PLAYER} · press A to start` : `A suit lab for ${PLAYER} · controller, touch or keyboard`, title);
   go.onclick = () => startGame();
   // first touch on the title screen starts the theme tune (browsers need a gesture for sound)
   const titleTune = () => { if (screen !== 'title') return; sfx.unlock(); sfx.music('theme', { fade: 1 }); };

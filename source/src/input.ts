@@ -33,6 +33,9 @@ class Input {
 
   init() {
     addEventListener('keydown', (e) => {
+      // Edge on Xbox also sends the controller as 'GamepadA'... key presses (and B means "go back"):
+      // the Gamepad API already reads the pad, so swallow these
+      if ((e.key && e.key.startsWith('Gamepad')) || (e.keyCode >= 195 && e.keyCode <= 218) || e.key === 'BrowserBack') { e.preventDefault(); return; }
       if (e.repeat) { this.keys.add(e.code); return; }
       this.keys.add(e.code);
       this.lastDevice = 'keys';
@@ -47,7 +50,7 @@ class Input {
       if (e.code === 'Escape') this.queue.push('start');
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     });
-    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    addEventListener('keyup', (e) => { if ((e.key && e.key.startsWith('Gamepad')) || e.key === 'BrowserBack') { e.preventDefault(); return; } this.keys.delete(e.code); });
     addEventListener('blur', () => this.keys.clear());
     addEventListener('gamepadconnected', () => { this.padConnected = true; this.lastDevice = 'pad'; document.body.classList.add('has-pad'); });
   }

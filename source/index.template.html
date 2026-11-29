@@ -19,6 +19,8 @@
   --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: dark;
 }
+/* Xbox / TV: keep everything inside the TV-safe area */
+body.tv { --safe-l: 3.5vw; --safe-r: 3.5vw; --safe-t: 3.5vh; --safe-b: 3.5vh; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); color: var(--white); font-family: var(--body); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; }
 canvas#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
@@ -90,7 +92,7 @@ button { font-family: inherit; color: inherit; border: 0; background: none; padd
 #bubble .who { font-family: var(--comic); font-size: 15px; color: var(--red); letter-spacing: .05em; display: block; }
 .hints { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(4px + var(--safe-b)); font-size: 11px; font-weight: 900; opacity: .75; white-space: nowrap; text-shadow: 1px 1px 0 #000; pointer-events: none; }
 #ws .hints { display: none; }
-body.has-pad #ws .hints { display: block; left: auto; transform: none; right: 214px; top: calc(8px + var(--safe-t)); bottom: auto; }
+body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; text-align: right; line-height: 2.1; left: auto; transform: none; right: calc(10px + var(--safe-r)); top: calc(250px + var(--safe-t)); bottom: auto; font-size: 12px; }
 .k { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--white); color: var(--ink); text-align: center; margin: 0 2px 0 6px; text-shadow: none; }
 .k.a { background: #3ec45a; } .k.b { background: #ff5a4a; } .k.x { background: #4aa3ff; } .k.y { background: var(--yellow); }
 
@@ -233,7 +235,7 @@ body.has-pad #ws .hints { display: block; left: auto; transform: none; right: 21
   .opt .n { font-size: 16px; }
   .opt .t { font-size: 10px; }
   .opt.mark .n { font-size: 19px; }
-  body.has-pad #ws .hints { right: 176px; }
+  body.has-pad #ws .hints { top: calc(216px + var(--safe-t)); }
   #bubble { font-size: 12px; max-width: 190px; padding: 5px 9px; }
   .cards { grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .card { padding: 6px; }
