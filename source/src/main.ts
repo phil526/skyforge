@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { input, Action } from './input';
 import { sfx } from './audio';
-import { loadSuitLibrary, Suit, suitTime, FINISHES, DECALS, Finish, DecalKind, setSuitEnv } from './suit';
+import { loadSuitLibrary, Suit, suitTime, POSES, Pose, FINISHES, DECALS, Finish, DecalKind, setSuitEnv } from './suit';
 import { Post, makeFx } from './post';
 import { loadProps } from './props';
 import { loadWorkshopProps } from './wsprops';
@@ -13,6 +13,8 @@ import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
 import { Pilot } from './flight';
 import { cityDist } from './city';
 import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
+import { Fun } from './fun';
+import { profile, saveProfile, levelOf, addXP, unlocksAt, TRAILS, trailLocked, CHALLENGES, LEVELS } from './profile';
 import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, PAINTS, Paint, Stats, StatKey } from './parts';
 
 // ------------------------------------------------------------------ setup
@@ -65,7 +67,7 @@ const fmt = (t: number) => { const m = Math.floor(t / 60), s = t - m * 60; retur
 const padHint = (k: string, cls: string, text: string) => `<span class="k ${cls}">${k}</span>${text}`;
 
 // ------------------------------------------------------------------ app state
-type Screen = 'title' | 'workshop' | 'missions' | 'postcards' | 'suitup' | 'flight' | 'pause' | 'results';
+type Screen = 'title' | 'workshop' | 'missions' | 'postcards' | 'board' | 'suitup' | 'flight' | 'pause' | 'photo' | 'results';
 let screen: Screen = 'title';
 let ws: Workshop;
 let world: World | null = null;
@@ -73,6 +75,7 @@ let flightScene: THREE.Scene;
 const flightCam = new THREE.PerspectiveCamera(66, 1, 0.3, 4000);
 let pilot: Pilot | null = null;
 let mission: Mission | null = null;
+let fun: Fun | null = null;
 let flightSuit: Suit | null = null;
 let missionId: MissionId = 'race';
 let resultT = -1;
@@ -91,7 +94,7 @@ let markPaints = store.get<Record<string, string>>('markPaints', {});
 let customPaints = store.get<Record<string, Paint>>('customPaints', {});
 let best = store.get<Record<string, number>>('best', {});
 // every Mark also keeps its own finish and stickers
-interface Look { finish: Finish; decal: DecalKind }
+interface Look { finish: Finish; decal: DecalKind; trail: string }
 let looks = store.get<Record<string, Look>>('looks', {});
 
 // ------------------------------------------------------------------ title / loading
@@ -134,7 +137,7 @@ function loadCustom(from?: string) {
   Object.assign(PAINTS.custom, saved || PAINTS[from && from !== 'custom' ? from : 'skyforge'] || PAINTS.skyforge);
 }
 if (loadout.paint === 'custom') loadCustom();
-const lookOf = (key = markKey()): Look => Object.assign({ finish: 'gloss', decal: 'number' } as Look, looks[key]);
+const lookOf = (key = markKey()): Look => Object.assign({ finish: 'gloss', decal: 'number', trail: 'glow' } as Look, looks[key]);
 const markLabel = (key = markKey()) => key === 'guardian' ? 'G' : key.replace('mk', '');
 const PLAYER_NAME = () => PLAYER.toUpperCase();
 /** put this Mark's finish and stickers on a suit */
@@ -146,12 +149,15 @@ function dressLook(suit: Suit, key = markKey()) {
 function setLook(k: keyof Look, v: string) {
   const lk = { ...lookOf(), [k]: v } as Look;
   looks = { ...looks, [markKey()]: lk }; store.set('looks', looks);
-  if (k === 'finish') ws.suit.setFinish(lk.finish); else ws.suit.setDecal(lk.decal, markLabel(), PLAYER_NAME());
+  if (k === 'finish') ws.suit.setFinish(lk.finish); else if (k === 'decal') ws.suit.setDecal(lk.decal, markLabel(), PLAYER_NAME());
   sfx.chime([700, 1050], 0.05, 0.12);
 }
 const LOOK_ROWS: { key: keyof Look; name: string; opts: { id: string; name: string }[] }[] = [
   { key: 'finish', name: 'Finish', opts: FINISHES }, { key: 'decal', name: 'Stickers', opts: DECALS },
+  { key: 'trail', name: 'Sky trail', opts: TRAILS },
 ];
+/** sky trails unlock with pilot levels and stars: locked ones show a padlock and what opens them */
+const lockOf = (r: typeof LOOK_ROWS[number], id: string) => r.key === 'trail' ? trailLocked(TRAILS.find((t) => t.id === id)!) : '';
 
 // ---- the colour picker for "My colours": main, second, trim and glow, each with a shade slider
 const PAINT_ROWS: { key: 'primary' | 'secondary' | 'accent' | 'glow'; name: string }[] = [
@@ -185,8 +191,14 @@ function renderPainter() {
   LOOK_ROWS.forEach((r, ri) => {
     const row = el('div', 'prow look' + (ri === painterRow ? ' sel' : ''), `<b>${r.name}</b>`, lookWrap);
     for (const o of r.opts) {
-      const b = el('button', 'plk' + (lk[r.key] === o.id ? ' on' : ''), o.name, row);
-      b.onclick = () => { sfx.click(); painterRow = ri; setLook(r.key, o.id); renderPainter(); };
+      const lock = lockOf(r, o.id);
+      const b = el('button', 'plk' + (lk[r.key] === o.id ? ' on' : '') + (lock ? ' lock' : ''), lock ? `🔒 ${o.name}<small>${lock}</small>` : o.name, row);
+      if (r.key === 'trail' && !lock) { const t = TRAILS.find((x) => x.id === o.id)!; if (t.col && t.id !== 'off') b.style.setProperty('--tc', t.col); }
+      b.onclick = () => {
+        sfx.click(); painterRow = ri;
+        if (lock) { say(`That trail unlocks at ${lock}. Keep flying!`, 3); renderPainter(); return; }
+        setLook(r.key, o.id); renderPainter();
+      };
     }
   });
   if (loadout.paint === 'custom') PAINT_ROWS.forEach((r, i) => {
@@ -215,8 +227,9 @@ function painterAct(a: string) {
   if (painterRow < LOOK_ROWS.length) {
     if (a !== 'left' && a !== 'right') return false;
     const r = LOOK_ROWS[painterRow], lk = lookOf();
-    const i = Math.max(0, r.opts.findIndex((o) => o.id === lk[r.key]));
-    sfx.click(); setLook(r.key, r.opts[(i + (a === 'right' ? 1 : -1) + r.opts.length) % r.opts.length].id); renderPainter();
+    let i = Math.max(0, r.opts.findIndex((o) => o.id === lk[r.key]));
+    for (let n = 0; n < r.opts.length; n++) { i = (i + (a === 'right' ? 1 : -1) + r.opts.length) % r.opts.length; if (!lockOf(r, r.opts[i].id)) break; }
+    sfx.click(); setLook(r.key, r.opts[i].id); renderPainter();
     return true;
   }
   const r = PAINT_ROWS[painterRow - LOOK_ROWS.length], cur = paintHSL(PAINTS.custom[r.key]);
@@ -277,7 +290,8 @@ function renderOpts() {
 function renderStats() {
   const st = computeStats(loadout, scale);
   const fp = flightParams(st, loadout.gadget);
-  let html = '<h3>SUIT STATS</h3>';
+  const lv = levelOf();
+  let html = `<div class="pilot"><b>LV ${lv.lvl}</b> ${lv.title}<div class="xpbar"><i style="width:${Math.round(lv.k * 100)}%"></i></div><span>⭐ ${profile.stars.length}/100 · 🏅 ${profile.ch.length}/${CHALLENGES.length}</span></div><h3>SUIT STATS</h3>`;
   for (const k of Object.keys(STAT_NAMES) as StatKey[]) {
     let bars = '';
     for (let i = 1; i <= 10; i++) bars += `<i class="${i <= st[k] ? 'f' + (st[k] >= 8 ? ' hi' : '') : ''}"></i>`;
@@ -481,10 +495,12 @@ function openMissions() {
   const row = el('div', 'row', '', missionsSheet);
   const pcBtn = el('button', 'btn', `📮 POSTCARDS ${Object.keys(postcards).length}/${LANDMARKS.length}`, row);
   pcBtn.onclick = () => { sfx.click(); openPostcards(); };
+  const chBtn = el('button', 'btn', `🏅 CHALLENGES ${profile.ch.length}/${CHALLENGES.length}`, row);
+  chBtn.onclick = () => { sfx.click(); openBoard(); };
   const back = el('button', 'btn', 'BACK TO WORKSHOP', row);
   back.onclick = () => closeMissions();
-  items.push(pcBtn, back);
-  missionMenu.set(items, 4, Math.max(0, MISSIONS.findIndex((m) => m.id === missionId)));
+  items.push(pcBtn, chBtn, back);
+  missionMenu.set(items, 5, Math.max(0, MISSIONS.findIndex((m) => m.id === missionId)));
   missionMenu.onBack = closeMissions;
 }
 // postcards: one for every special place you find while flying, with a snapshot of the moment
@@ -511,6 +527,51 @@ function openPostcards() {
   screen = 'postcards';
 }
 function closePostcards() { sfx.click(); pcEl.classList.add('hide'); openMissions(); }
+
+// the challenge board: pilot level, stars, challenge stickers, mission medals and the photo album
+const boardEl = el('div', 'overlay hide', '', ui);
+const boardSheet = el('div', 'panel sheet', '', boardEl); boardSheet.id = 'board';
+const boardMenu = new Menu(boardSheet);
+function openBoard() {
+  missionsEl.classList.add('hide');
+  boardEl.classList.remove('hide');
+  const lv = levelOf();
+  const nextT = LEVELS[lv.lvl]?.title;
+  boardSheet.innerHTML = `<h2>CHALLENGE BOARD</h2>
+    <div class="pilotcard"><div class="lvbig">LV<b>${lv.lvl}</b></div><div class="pl"><div class="pt">${lv.title}</div>
+    <div class="xpbar big"><i style="width:${Math.round(lv.k * 100)}%"></i></div>
+    <div class="ps">${lv.next ? `${profile.xp} / ${lv.next} XP · next: ${nextT}` : `${profile.xp} XP · top level!`}</div></div>
+    <div class="pstat"><b>⭐ ${profile.stars.length}</b>/100 stars<br><b>🤸 ${profile.bestStunt}</b> best stunts</div></div>`;
+  const grid = el('div', 'chgrid', '', boardSheet);
+  for (const c of CHALLENGES) {
+    const got = profile.ch.includes(c.id);
+    el('div', 'chs' + (got ? ' got' : ''), `<div class="ci">${got ? c.icon : '?'}</div><div class="cn">${c.name}</div><div class="cb">${c.blurb}</div>${got ? '<div class="cm">★</div>' : ''}`, grid);
+  }
+  el('h3', '', 'MISSION MEDALS', boardSheet);
+  const med = el('div', 'medals', '', boardSheet);
+  for (const m of MISSIONS) {
+    if (!m.medals) continue;
+    const b = best[m.id], md = b ? medalFor(m.id, b) : null;
+    el('div', 'mdl', `<span class="medal ${md || 'none'}"></span>${m.name}<small>${b ? fmt(b) : 'not flown'}</small>`, med);
+  }
+  el('h3', '', 'PHOTO ALBUM', boardSheet);
+  const album = el('div', 'album', '', boardSheet);
+  if (!profile.photos.length) el('div', 'pchint', 'Pause in flight and pick PHOTO MODE to take pictures!', album);
+  profile.photos.slice().reverse().forEach((src, i) => {
+    const im = el('button', 'ph', `<img src="${src}" alt="">`, album);
+    im.onclick = () => { sfx.click(); downloadPhoto(src, profile.photos.length - i); };
+  });
+  const row = el('div', 'row', '', boardSheet);
+  const back = el('button', 'btn', 'BACK', row);
+  back.onclick = () => closeBoard();
+  boardMenu.set([back], 1, 0);
+  boardMenu.onBack = closeBoard;
+  screen = 'board';
+}
+function closeBoard() { sfx.click(); boardEl.classList.add('hide'); openMissions(); }
+function downloadPhoto(src: string, n: number) {
+  try { const a = document.createElement('a'); a.href = src; a.download = `rocket-ronnie-photo-${n}.jpg`; document.body.appendChild(a); a.click(); a.remove(); } catch { /* not allowed here */ }
+}
 let pcCheckT = 0, pcSnap: string | null = null;
 function checkPostcards(dt: number) {
   pcCheckT -= dt;
@@ -523,8 +584,8 @@ function checkPostcards(dt: number) {
   store.set('postcards', postcards);
   pcSnap = id;
   sfx.chime([784, 988, 1319, 1568], 0.08, 0.16);
-  pcToast.innerHTML = `<div class="pct">📮 NEW POSTCARD!</div><div class="pcn">${L.emoji} ${L.name}</div><div class="pcc">${Object.keys(postcards).length} of ${LANDMARKS.length}</div>`;
-  pcToast.classList.add('on'); pcToastT = 3.2;
+  toast('📮 NEW POSTCARD!', `${L.emoji} ${L.name}`, `${Object.keys(postcards).length} of ${LANDMARKS.length} · +20 XP`);
+  gainXP(20);
 }
 /** right after the frame is drawn: keep a little picture of it on the postcard */
 function snapPostcard() {
@@ -542,6 +603,13 @@ function snapPostcard() {
 }
 const pcToast = el('div', 'pctoast', '', ui);
 let pcToastT = 0;
+const toastQ: [string, string, string][] = [];
+/** a banner at the top: postcards, stars, challenges, level-ups (one at a time) */
+function toast(t: string, l: string, sub: string) {
+  if (pcToastT > 0.4) { if (toastQ.length < 4) toastQ.push([t, l, sub]); return; }
+  pcToast.innerHTML = `<div class="pct">${t}</div><div class="pcn">${l}</div><div class="pcc">${sub}</div>`;
+  pcToast.classList.add('on'); pcToastT = 2.6;
+}
 
 function closeMissions() { sfx.click(); missionsEl.classList.add('hide'); screen = 'workshop'; sfx.music('workshop', { fade: 1.5 }); }
 
@@ -557,19 +625,24 @@ function openPause() {
   screen = 'pause';
   sfx.stopEngine(); sfx.ambienceOff(); sfx.musicLevel(0.2);
   showTouch(false);
+  openPauseAgain();
+}
+function openPauseAgain() {
+  hud.classList.remove('hide');
   pauseEl.classList.remove('hide');
   pauseSheet.innerHTML = '<h2>PAUSED</h2>';
   const row = el('div', 'row', '', pauseSheet);
   const toggles = el('div', 'row toggles', '', pauseSheet);
   const items = [
     ['RESUME', () => closePause()],
+    ['📷 PHOTO MODE', () => openPhoto()],
     ['RESTART MISSION', () => { closePause(); startFlight(missionId); }],
     ['CHANGE MISSION', () => { closePause(); endFlight(); openMissions(); }],
     ['BACK TO WORKSHOP', () => { closePause(); endFlight(); }],
-    [fxLabel(), () => { post.enabled = !post.enabled; store.set('fx', post.enabled); items[4].textContent = fxLabel(); }],
-    [musicLabel(), () => { sfx.setMusicOn(!sfx.musicOn); store.set('music', sfx.musicOn); items[5].textContent = musicLabel(); }],
-    [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[6].textContent = voiceLabel(); }],
-  ].map(([t, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), t as string, i < 4 ? row : toggles); b.onclick = () => { sfx.click(); (f as () => void)(); }; return b; });
+    [fxLabel(), () => { post.enabled = !post.enabled; store.set('fx', post.enabled); items[5].textContent = fxLabel(); }],
+    [musicLabel(), () => { sfx.setMusicOn(!sfx.musicOn); store.set('music', sfx.musicOn); items[6].textContent = musicLabel(); }],
+    [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[7].textContent = voiceLabel(); }],
+  ].map(([t, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), t as string, i < 5 ? row : toggles); b.onclick = () => { sfx.click(); (f as () => void)(); }; return b; });
   el('div', 'small', controlsHelp(), pauseSheet);
   pauseMenu.set(items, 1, 0);
   pauseMenu.onBack = () => closePause();
@@ -580,6 +653,133 @@ function controlsHelp() {
   if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · CAM swaps view. To land: STOP near the ground (FLY turns off). On the ground the stick walks and BOOST runs.';
   return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B stop · R barrel roll · IJKL look · C camera. To land: stop near the ground and let go of Space. On the ground WASD walks and Shift runs.';
 }
+
+// photo mode: everything stands still, the camera flies right round the suit, pick a pose and SNAP
+const photoEl = el('div', 'hide', '', ui); photoEl.id = 'photo';
+const PHOTO_POSES: { name: string; up: boolean; pose: (t: number) => Pose }[] = [
+  { name: 'Hero', up: true, pose: () => POSES.hero },
+  { name: 'Wave', up: true, pose: (t) => ({ ...POSES.hero, upperarm_R: { z: -2.45 + Math.sin(t * 7) * 0.28, x: 0.1 }, forearm_R: { x: -0.45 } }) },
+  { name: 'Fly', up: false, pose: () => POSES.fly },
+  { name: 'Super', up: false, pose: () => ({ ...POSES.fly, ...POSES.punch }) },
+  { name: 'Wings', up: true, pose: () => POSES.wings },
+  { name: 'Blast', up: true, pose: () => ({ ...POSES.hero, ...POSES.aim2 }) },
+  { name: 'Landing', up: true, pose: () => POSES.crouch },
+];
+const photo = { pose: 0, yaw: 0, pitch: 0.2, dist: 7, t: 0, centre: new THREE.Vector3(), yaw0: 0, landed: false, ground: 0, rootY: 0, snap: false, last: '', ui: true };
+let photoBtns: HTMLElement[] = [];
+function openPhoto() {
+  if (!pilot || !flightSuit || !mission) return;
+  pauseEl.classList.add('hide');
+  hud.classList.add('hide');
+  screen = 'photo';
+  const p = pilot;
+  photo.centre.copy(p.pos); photo.yaw0 = p.yaw; photo.landed = p.landed; photo.rootY = flightSuit.root.position.y;
+  photo.ground = Math.max(world!.groundAt(p.pos.x, p.pos.z), 0);
+  // start from where the flight camera is now
+  const off = flightCam.position.clone().sub(p.pos);
+  photo.dist = Math.max(3 * scale, Math.min(16 * scale, off.length()));
+  photo.yaw = Math.atan2(off.x, off.z); photo.pitch = Math.asin(Math.max(-0.9, Math.min(0.9, off.y / Math.max(0.01, off.length()))));
+  photo.pose = p.landed ? 0 : 2; photo.ui = true;
+  flightSuit.joints.head.visible = true;
+  mission.arrow.visible = false;
+  sfx.chime([988, 1319], 0.05, 0.12);
+  renderPhoto();
+}
+function renderPhoto() {
+  photoEl.classList.toggle('hide', screen !== 'photo' || !photo.ui);
+  photoEl.innerHTML = '';
+  const poses = el('div', 'poses', '', photoEl);
+  photoBtns = PHOTO_POSES.map((ps, i) => { const b = el('button', 'pose' + (i === photo.pose ? ' on' : ''), ps.name, poses); b.onclick = () => { sfx.click(); photo.pose = i; renderPhoto(); }; return b; });
+  const row = el('div', 'prow2', '', photoEl);
+  const snap = el('button', 'btn red snap', '📸 SNAP', row); snap.onclick = () => takePhoto();
+  if (photo.last) { const sv = el('button', 'btn', '💾 SAVE', row); sv.onclick = () => { sfx.click(); downloadPhoto(photo.last, profile.photos.length); }; }
+  const done = el('button', 'btn', 'DONE', row); done.onclick = () => closePhoto();
+  el('div', 'phint', input.lastDevice === 'pad' ? 'Right stick: move camera · LT RT zoom · ←→ or LB RB pose · A snap · X save · Y hide buttons · B done'
+    : isTouch ? 'Drag to move the camera · pinch to zoom · pick a pose · SNAP!' : 'Drag or IJKL: move camera · wheel zoom · ←→ pose · Space snap · Esc done', photoEl);
+}
+function takePhoto() { sfx.click(); photo.snap = true; }
+/** right after the frame is drawn: keep the picture */
+function grabPhoto() {
+  if (!photo.snap) return;
+  photo.snap = false;
+  try {
+    photo.last = canvas.toDataURL('image/jpeg', 0.9);
+    const c = document.createElement('canvas'); c.width = 640; c.height = 360;
+    const g = c.getContext('2d')!;
+    const sw = canvas.width, sh = canvas.height, ar = 16 / 9;
+    const w = Math.min(sw, sh * ar), h = w / ar;
+    g.drawImage(canvas, (sw - w) / 2, (sh - h) / 2, w, h, 0, 0, 640, 360);
+    profile.photos.push(c.toDataURL('image/jpeg', 0.78));
+    while (profile.photos.length > 8) profile.photos.shift();
+    saveProfile();
+  } catch { /* the browser said no */ }
+  whiteout.style.transition = 'none'; whiteout.style.opacity = '0.85';
+  requestAnimationFrame(() => requestAnimationFrame(() => { whiteout.style.transition = 'opacity .5s ease-out'; whiteout.style.opacity = '0'; }));
+  sfx.chime([1568, 2093], 0.03, 0.1);
+  toast('📸 SNAP!', 'Saved to your album', `${profile.photos.length} of 8 · see the Challenge board`);
+  renderPhoto();
+}
+function closePhoto() {
+  sfx.click();
+  photoEl.classList.add('hide');
+  if (pilot && flightSuit) flightSuit.joints.head.visible = pilot.cam === 'chase';
+  screen = 'pause';
+  openPauseAgain();
+}
+function photoStep(dt: number, acts: Action[]) {
+  if (!pilot || !flightSuit || !world) return;
+  for (const a of acts) {
+    if (a === 'left' || a === 'lb') { sfx.click(); photo.pose = (photo.pose + PHOTO_POSES.length - 1) % PHOTO_POSES.length; renderPhoto(); }
+    else if (a === 'right' || a === 'rb') { sfx.click(); photo.pose = (photo.pose + 1) % PHOTO_POSES.length; renderPhoto(); }
+    else if (a === 'ok' || a === 'boost') takePhoto();
+    else if (a === 'fire') { if (photo.last) downloadPhoto(photo.last, profile.photos.length); }
+    else if (a === 'cam') { photo.ui = !photo.ui; renderPhoto(); }
+    else if (a === 'back' || a === 'start') { closePhoto(); return; }
+  }
+  photo.t += dt;
+  const s = input.state;
+  photo.yaw -= s.rx * dt * 2.2;
+  photo.pitch = Math.max(-0.6, Math.min(1.25, photo.pitch - s.ry * dt * 1.4));
+  if (s.thrust > 0.1 || s.brake > 0.1) photo.dist = Math.max(2.5 * scale, Math.min(18 * scale, photo.dist * Math.exp((s.brake - s.thrust) * dt * 1.2)));
+  // the suit in its pose
+  const ps = PHOTO_POSES[photo.pose], fs = flightSuit, sc = scale;
+  const q = fs.root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), photo.yaw0);
+  if (!ps.up) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 1.35));
+  fs.setPose(ps.pose(photo.t), 10);
+  if (photo.landed && ps.up) { fs.root.position.copy(photo.centre); fs.root.position.y = photo.rootY - (ps.name === 'Landing' ? 0.42 * sc : 0); }
+  else {
+    fs.root.position.copy(photo.centre).sub(new THREE.Vector3(0, sc, 0).applyQuaternion(q));
+    if (ps.up) fs.root.position.y += Math.sin(photo.t * 2.2) * 0.05;
+  }
+  fs.setFlames(photo.landed && ps.up ? 0 : ps.up ? 0.4 : 0.7, false, photo.t, dt);
+  fs.setGimbal(0, 0);
+  fs.update(dt);
+  // the camera: never under the ground
+  const c = photo.centre, d = photo.dist;
+  flightCam.position.set(c.x + Math.sin(photo.yaw) * Math.cos(photo.pitch) * d, c.y + Math.sin(photo.pitch) * d, c.z + Math.cos(photo.yaw) * Math.cos(photo.pitch) * d);
+  const gy = Math.max(world.groundAt(flightCam.position.x, flightCam.position.z), 0) + 0.6;
+  if (flightCam.position.y < gy) flightCam.position.y = gy;
+  flightCam.up.set(0, 1, 0); flightCam.lookAt(c);
+  flightCam.fov = 55; flightCam.updateProjectionMatrix();
+  fx.speed = 0; for (const h of fx.heat) h.w = 0;
+  draw(flightScene, flightCam, fx);
+  grabPhoto();
+}
+// drag, pinch and wheel move the photo camera too
+canvas.addEventListener('pointerdown', (e) => { if (screen !== 'photo') return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinchD = Math.hypot(a.x - b.x, a.y - b.y); } });
+addEventListener('pointermove', (e) => {
+  const p = ptrs.get(e.pointerId);
+  if (!p || screen !== 'photo') return;
+  if (ptrs.size >= 2) {
+    p.x = e.clientX; p.y = e.clientY;
+    const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchD > 0 && d > 0) photo.dist = Math.max(2.5 * scale, Math.min(18 * scale, photo.dist * pinchD / d));
+    pinchD = d; return;
+  }
+  photo.yaw -= (e.clientX - p.x) * 0.008; photo.pitch = Math.max(-0.6, Math.min(1.25, photo.pitch + (e.clientY - p.y) * 0.006));
+  p.x = e.clientX; p.y = e.clientY;
+});
+canvas.addEventListener('wheel', (e) => { if (screen !== 'photo') return; e.preventDefault(); photo.dist = Math.max(2.5 * scale, Math.min(18 * scale, photo.dist * Math.exp(Math.max(-1, Math.min(1, e.deltaY * 0.0015))))); }, { passive: false });
 
 // results
 const resultsEl = el('div', 'overlay hide', '', ui);
@@ -599,11 +799,20 @@ function openResults() {
   sfx.fanfare();
   setTimeout(() => { if (screen !== 'results') return; sfx.medal(md); sfx.speak(md ? 'r_' + md : 'r_done'); }, 900);
   setTimeout(() => { if (screen === 'results') sfx.music('theme', { fade: 2.5, vol: 0.75 }); }, 3200);
+  // pilot XP: finishing, the medal, and the stunts from this flight
+  const lvBefore = levelOf().lvl;
+  gainXP(40 + (md === 'gold' ? 30 : md === 'silver' ? 20 : md === 'bronze' ? 10 : 0));
+  if (missionId === 'deliver') fun?.challenge('deliver');
+  const ghostSaved = fun ? fun.saveGhostIfBest(t, loadout, scale) : false;
+  const lvNow = levelOf();
+  const xpLine = `<div class="xpline">+${flightXP} XP this flight · LV ${lvNow.lvl} ${lvNow.title}${lvNow.lvl > lvBefore ? ' · LEVEL UP!' : ''}<div class="xpbar"><i style="width:${Math.round(lvNow.k * 100)}%"></i></div></div>`;
   const next = m.medals && md !== 'gold' ? (md === 'silver' ? m.medals[0] : md === 'bronze' ? m.medals[1] : m.medals[2]) : null;
   resultsSheet.innerHTML = `<h2>MISSION COMPLETE!</h2>
     <div class="medalbig" style="background:${md === 'gold' ? '#ffd23a' : md === 'silver' ? '#d8dde6' : md === 'bronze' ? '#d98a4a' : '#ffffff'}">${medalTxt}</div>
     <div class="big">${fmt(t)}</div>
-    <div class="line">${newBest ? 'NEW BEST TIME!' : 'Best ' + fmt(prev)}${next ? ` · Beat ${fmt(next)} for ${md === 'silver' ? 'gold' : md === 'bronze' ? 'silver' : 'bronze'}` : ''}</div>`;
+    <div class="line">${newBest ? 'NEW BEST TIME!' : 'Best ' + fmt(prev)}${next ? ` · Beat ${fmt(next)} for ${md === 'silver' ? 'gold' : md === 'bronze' ? 'silver' : 'bronze'}` : ''}</div>
+    ${fun && fun.total ? `<div class="line">🤸 Stunt score ${fun.total}${fun.total >= profile.bestStunt ? ' · BEST EVER!' : ''}</div>` : ''}
+    ${ghostSaved ? '<div class="line">👻 Your ghost is saved. Race it next time!</div>' : ''}${xpLine}`;
   const row = el('div', 'row', '', resultsSheet);
   const idx = MISSIONS.findIndex((x) => x.id === missionId);
   const nextM = MISSIONS[(idx + 1) % MISSIONS.length];
@@ -625,6 +834,24 @@ const hintEl = el('div', '', '', hud); hintEl.id = 'hint';
 const mapCv = el('canvas', '', '', hud); mapCv.id = 'map';
 const gauge = el('div', 'panel', '<div class="spd">0<small>KM/H</small></div><div class="lbl">BOOST</div><div id="boostbar"><i></i></div>', hud); gauge.id = 'gauge';
 const flightHints = el('div', 'hints', '', hud);
+const funBar = el('div', '', '', objEl); funBar.id = 'funbar';
+const stuntEl = el('div', '', '<div class="sn"></div><div class="sm"></div><div class="st"></div>', hud); stuntEl.id = 'stunt';
+let stuntT = 0, flightXP = 0, stuntXP = 0;
+function gainXP(n: number) {
+  flightXP += Math.round(n);
+  const t = addXP(n);
+  if (!t) return;
+  const lv = levelOf().lvl, un = unlocksAt(lv);
+  sfx.chime([523, 659, 784, 1047, 1319], 0.1, 0.18);
+  toast(`⬆ LEVEL ${lv}!`, t, un.length ? 'Unlocked: ' + un.join(', ') : 'Keep flying!');
+  if (screen === 'flight') showFlash('LEVEL UP!', 1.3);
+}
+let funBarHtml = '';
+function updateFunBar() {
+  const lv = levelOf();
+  const h = `<span class="s">⭐ ${fun ? fun.starsFound : profile.stars.length}</span><span class="l">LV ${lv.lvl}</span><i style="width:${Math.round(lv.k * 100)}%"></i>`;
+  if (h !== funBarHtml) { funBarHtml = h; funBar.innerHTML = h; }
+}
 const pauseBtn = el('button', '', 'II', hud); pauseBtn.id = 'pausebtn';
 pauseBtn.onclick = () => { sfx.click(); openPause(); };
 const flash = el('div', '', '', document.body); flash.id = 'flash';
@@ -667,7 +894,7 @@ function drawMap() {
   g.imageSmoothingEnabled = true;
   g.drawImage(mapBase, (-WORLD_HALF - px) * k, (-WORLD_HALF - pz) * k, WORLD_HALF * 2 * k, WORLD_HALF * 2 * k);
   void m2p;
-  for (const mk of mission.markers()) {
+  for (const mk of [...(fun ? fun.markers() : []), ...mission.markers()]) {
     let dx = (mk.p.x - px) * k, dz = (mk.p.z - pz) * k;
     const d = Math.hypot(dx, dz), lim = W / 2 - 6 * dpr;
     if (d > lim) { dx *= lim / d; dz *= lim / d; }
@@ -867,6 +1094,20 @@ function startFlight(id: MissionId) {
   pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
   pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
   mission = new Mission(id, world!, flightScene, pilot);
+  const ms = mission;
+  flightXP = 0; stuntXP = 0;
+  fun = new Fun(pilot, world!, flightScene, id, {
+    stunt: (name, pts, mult, total) => {
+      (stuntEl.children[0] as HTMLElement).textContent = name;
+      (stuntEl.children[1] as HTMLElement).textContent = `+${pts}` + (mult > 1 ? `  x${mult} COMBO!` : '');
+      (stuntEl.children[2] as HTMLElement).textContent = `STUNTS ${total}`;
+      stuntEl.classList.remove('on'); void stuntEl.offsetWidth; stuntEl.classList.add('on'); stuntT = 2.2;
+      stuntXP += pts / 40; if (stuntXP >= 1) { const n = Math.floor(stuntXP); stuntXP -= n; gainXP(n); }
+    },
+    toast, xp: (n) => gainXP(n),
+  }, lookOf().trail, () => ({ t: ms.time, started: ms.started }));
+  mission.onDeliver = () => gainXP(15);
+  updateFunBar();
   resultT = -1;
   screen = 'flight';
   hud.classList.remove('hide');
@@ -875,18 +1116,22 @@ function startFlight(id: MissionId) {
   updateFlightHints();
   sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
   sfx.ambience('hum', 0);
-  sfx.music(id === 'free' ? 'theme' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
+  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
   worldSfx.reset();
   if (world!.env.p.rain) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 3500);
   const m = MISSIONS.find((x) => x.id === id)!;
   const flyKey = input.lastDevice === 'pad' ? 'Hold RT to fly!' : input.lastDevice === 'keys' ? 'Hold SPACE to fly!' : '';
-  const goal = id === 'race' ? 'Fly through the rings!' : id === 'rescue' ? 'Find the red beacons!' : id === 'range' ? 'Pop all the targets!' : 'Explore the islands!';
-  if (flyKey) mission.say(flyKey, 3.5, 'r_' + id); else mission.say(goal, 3, 'r_' + id);
+  const goal = id === 'race' ? 'Fly through the rings!' : id === 'rescue' ? 'Find the red beacons!' : id === 'range' ? 'Pop all the targets!' : id === 'deliver' ? 'Load up at the blue pad in the plaza!' : 'Explore the islands!';
+  const voice = id === 'deliver' ? undefined : 'r_' + id;
+  if (flyKey) mission.say(flyKey, 3.5, voice); else mission.say(goal, 3, voice);
   showFlash(m.name.toUpperCase(), 1.2);
   resize();
 }
 
 function disposeFlight() {
+  if (fun) { fun.dispose(); fun = null; }
+  stuntEl.classList.remove('on'); stuntT = 0;
+  photoEl.classList.add('hide');
   if (mission) { mission.dispose(); mission = null; }
   if (pilot) { pilot.dispose(); pilot = null; }
   if (flightSuit) { flightSuit.dispose(); flightSuit = null; }
@@ -981,7 +1226,8 @@ function step(dt: number) {
     if (screen === 'flight') { updateFlightHints(); showTouch(true); }
   }
   if (flashT > 0) { flashT -= dt; if (flashT <= 0) flash.classList.remove('on'); }
-  if (pcToastT > 0) { pcToastT -= dt; if (pcToastT <= 0) pcToast.classList.remove('on'); }
+  if (pcToastT > 0) { pcToastT -= dt; if (pcToastT <= 0) { pcToast.classList.remove('on'); if (toastQ.length) { const q = toastQ.shift()!; setTimeout(() => toast(...q), 260); } } }
+  if (stuntT > 0) { stuntT -= dt; if (stuntT <= 0) stuntEl.classList.remove('on'); }
 
   if (screen === 'title') {
     for (const a of acts) if (a === 'ok' || a === 'start') startGame();
@@ -993,7 +1239,7 @@ function step(dt: number) {
     cine?.render(renderer, (sc, cam) => draw(sc, cam, cineFx));
     return;
   }
-  if (screen === 'workshop' || screen === 'missions' || screen === 'postcards' || screen === 'suitup') {
+  if (screen === 'workshop' || screen === 'missions' || screen === 'postcards' || screen === 'board' || screen === 'suitup') {
     if (screen === 'workshop') {
       for (const a of acts) {
         const painting = TABS[tabIdx].id === 'paint';
@@ -1021,6 +1267,11 @@ function step(dt: number) {
       bubble.style.top = Math.max(isXbox ? 210 : 110, hp.y / uiZoom) + 'px';
     } else if (screen === 'missions') {
       for (const a of acts) missionMenu.handle(a);
+    } else if (screen === 'board') {
+      for (const a of acts) {
+        if (a === 'up' || a === 'down') boardSheet.scrollBy({ top: a === 'up' ? -160 : 160, behavior: 'smooth' });
+        else boardMenu.handle(a);
+      }
     } else if (screen === 'postcards') {
       for (const a of acts) {
         // the stick or d-pad scrolls the postcards on small screens
@@ -1035,6 +1286,7 @@ function step(dt: number) {
     draw(ws.scene, ws.camera);
     return;
   }
+  if (screen === 'photo') { photoStep(dt, acts); return; }
   if (screen === 'pause') {
     for (const a of acts) { if (a === 'start') { closePause(); break; } pauseMenu.handle(a); }
     fx.speed = 0; for (const h of fx.heat) h.w = 0;
@@ -1063,10 +1315,12 @@ function step(dt: number) {
       world.update(dt, flightCam, pilot.pos, pilot.vel);
       world.cityLife.screenCam(renderer, pilot.pos);
       const st = mission.update(dt);
+      fun?.update(dt, flightCam);
       // HUD
       (objEl.children[0] as HTMLElement).textContent = st.title;
       (objEl.children[1] as HTMLElement).textContent = st.progress;
-      (objEl.children[2] as HTMLElement).textContent = st.capacity && missionId === 'rescue' ? `Carrying ${st.carried}/${st.capacity}` : '';
+      (objEl.children[2] as HTMLElement).textContent = st.capacity && missionId === 'rescue' ? `Carrying ${st.carried}/${st.capacity}` : missionId === 'deliver' ? `Parcels in bag ${st.carried}/${st.capacity}` : '';
+      updateFunBar();
       timerEl.textContent = missionId === 'free' ? '' : fmt(st.time);
       hintEl.textContent = st.hint;
       if (pilot.justLanded && input.touch.active) setFly(false);
@@ -1081,7 +1335,7 @@ function step(dt: number) {
       drawMap();
       worldSfx.update(dt, pilot, mission, world);
       if (st.done && screen === 'flight') {
-        if (resultT < 0) { resultT = 1.6; showFlash(missionId === 'range' ? 'ALL CLEAR!' : missionId === 'rescue' ? 'EVERYONE SAFE!' : 'FINISH!', 1.4); }
+        if (resultT < 0) { resultT = 1.6; showFlash(missionId === 'range' ? 'ALL CLEAR!' : missionId === 'rescue' ? 'EVERYONE SAFE!' : missionId === 'deliver' ? 'ALL DELIVERED!' : 'FINISH!', 1.4); }
       }
       if (resultT > 0 && screen === 'flight') { resultT -= dt; if (resultT <= 0) openResults(); }
     }
@@ -1153,7 +1407,7 @@ async function boot() {
   if (TEST) {
     (window as any).__sf = {
       get screen() { return screen; }, get pilot() { return pilot; }, get mission() { return mission; }, get loadout() { return loadout; },
-      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, openPause, openResults, input,
+      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, profile, photo,
       renderer, post, get world() { return world; }, get fx() { return fx; }, sfx, Raycaster: THREE.Raycaster,
       /** jump the suit-up show to time t (game paused afterwards until unfreeze) */
       cineTo(t: number) {

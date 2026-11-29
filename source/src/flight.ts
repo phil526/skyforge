@@ -137,6 +137,12 @@ export class Pilot {
   private mega: THREE.Group | null = null; private megaGlow: THREE.Mesh | null = null;
   private rollT = -1; private rollDir = 1; private rollCd = 0; private lastSide = 1; rollA = 0;
   landed = false;
+  /** rising air and other pushes from the world (m/s), set each frame by the flight fun */
+  wind = new THREE.Vector3();
+  /** barrel rolls finished (stunt counter) */
+  rolls = 0;
+  /** a burst of speed from a boost gate */
+  kick(v: number) { this.speed += v; this.boostTank = 1; }
   params: ReturnType<typeof flightParams>;
   gadget: string;
   weapon: string;
@@ -715,9 +721,11 @@ export class Pilot {
       const side = Math.sin(u * Math.PI) * 16 * this.scale * this.rollDir;
       // the move toward 'desired' above pulls sideways speed back each frame, so this settles at about `side` m/s
       this.vel.x += -Math.cos(this.yaw) * side * dt * 6; this.vel.z += Math.sin(this.yaw) * side * dt * 6;
-      if (u >= 1) { this.rollT = -1; this.rollA = 0; }
+      if (u >= 1) { this.rollT = -1; this.rollA = 0; this.rolls++; }
     }
     this.pos.addScaledVector(this.vel, dt);
+    // wind lifts (rising air) push the suit along on top of its own flying
+    this.pos.addScaledVector(this.wind, dt);
     }
     // world limits
     const ground = Math.max(this.world.groundAt(this.pos.x, this.pos.z), 0);
