@@ -3,14 +3,15 @@ import { fbm, rng } from './noise';
 import { Env, SkyId } from './env';
 import { Sea } from './sea';
 import { Life } from './life';
-import { prop, propBox, propParts, worldToonGrad } from './props';
+import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props';
+import { SkyExtras } from './skyextra';
 
 // World: sea, islands, a harbour city, a mountain, the Skyforge base.
 // +Y up. Sea level is y = 0. Units are metres.
 
 export const WORLD_HALF = 900;
 
-interface Isle { x: number; z: number; r: number; h: number; flat?: number; rough: number }
+interface Isle { x: number; z: number; r: number; h: number; flat?: number; rough: number; canyon?: boolean }
 export const ISLES: Isle[] = [
   { x: 0, z: 0, r: 170, h: 10, flat: 0.75, rough: 0.12 },        // home: Skyforge base
   { x: 380, z: -300, r: 230, h: 7, flat: 0.85, rough: 0.06 },    // Harbour City
@@ -19,12 +20,39 @@ export const ISLES: Isle[] = [
   { x: 330, z: 380, r: 120, h: 28, rough: 0.5 },                // Lighthouse Point
   { x: 30, z: -560, r: 90, h: 60, rough: 0.6 },                 // Spire Rock
   { x: -620, z: 80, r: 80, h: 35, rough: 0.5 },
-  { x: 650, z: 60, r: 70, h: 22, rough: 0.5 },
+  { x: 640, z: 40, r: 150, h: 58, flat: 0.82, rough: 0.05, canyon: true }, // Red Canyon mesa
 ];
 
-export function terrainHeight(x: number, z: number): number {
+// Red Canyon: a winding river canyon cut right through the mesa
+export const CANYON_C = new THREE.Vector3(640, 0, 40);
+const CANYON_PTS: THREE.Vector2[] = [];
+for (let i = 0; i <= 28; i++) {
+  const t = i / 28;
+  CANYON_PTS.push(new THREE.Vector2(640 + (t - 0.5) * 380, 40 + Math.sin(t * Math.PI * 2.3) * 48 + (t - 0.5) * 30));
+}
+export function canyonPoint(t: number) {
+  const f = Math.max(0, Math.min(0.9999, t)) * 28, i = Math.floor(f);
+  return CANYON_PTS[i].clone().lerp(CANYON_PTS[i + 1], f - i);
+}
+/** distance (xz) from the canyon's centre line */
+export function canyonDist(x: number, z: number) {
+  let best = 1e9;
+  for (let i = 0; i < CANYON_PTS.length - 1; i++) {
+    const a = CANYON_PTS[i], b = CANYON_PTS[i + 1];
+    const abx = b.x - a.x, abz = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.y) * abz) / (abx * abx + abz * abz)));
+    const dx = x - (a.x + abx * t), dz = z - (a.y + abz * t);
+    best = Math.min(best, dx * dx + dz * dz);
+  }
+  return Math.sqrt(best);
+}
+
+export function terrainHeight(x: number, z: number): number { return heightOf(x, z, false); }
+
+function heightOf(x: number, z: number, skipCanyon: boolean): number {
   let h = -14;
   for (const s of ISLES) {
+    if (skipCanyon && s.canyon) continue;
     const dx = x - s.x, dz = z - s.z;
     const d = Math.sqrt(dx * dx + dz * dz) / s.r;
     if (d > 1.25) continue;
@@ -36,7 +64,17 @@ export function terrainHeight(x: number, z: number): number {
       // plateau with soft beach
       k = edge < s.flat ? 1 : 1 - ((edge - s.flat) / (1 - s.flat));
       k = k * k * (3 - 2 * k);
-      const ih = s.h * k + (k > 0.98 ? (n - 0.5) * s.h * s.rough : 0);
+      let ih = s.h * k + (k > 0.98 ? (n - 0.5) * s.h * s.rough : 0);
+      if (s.canyon) {
+        // cut the canyon: a river floor below sea level, steep walls with a ledge part way up
+        const cd = canyonDist(x, z) + (fbm(x * 0.05, z * 0.05, 2) - 0.5) * 6;
+        const w = smooth01((cd - 13) / 11);
+        const ledge = smooth01((cd - 25) / 5);
+        const floorH = -4;
+        ih = Math.min(ih, floorH + (ih - floorH) * (w * 0.55 + ledge * 0.45));
+        h = Math.max(h, ih - 14 * (1 - k));
+        continue;
+      }
       h = Math.max(h, ih - 14 * (1 - k));
     } else {
       k = Math.cos(Math.min(1, edge) * Math.PI * 0.5);
@@ -70,10 +108,59 @@ export interface World {
   boat: THREE.Vector3;
   peak: THREE.Vector3;
   bridge: { a: THREE.Vector3; b: THREE.Vector3; deckY: number };
+  /** the bigger sky: cloud deck, storms, sky islands, arch, carrier, airliners, postcards */
+  extras: SkyExtras;
+  city: THREE.Vector3;
+  /** thruster wash: trees near this point bend away (k 0..1) */
+  setWash(p: THREE.Vector3, k: number): void;
+  /** inside Red Canyon, below the rim */
+  inCanyon(p: THREE.Vector3): boolean;
 }
 
-function colorFor(h: number, slope: number, n: number) {
+// trees sway in the breeze and bend away from the suit's thrusters when it flies low over them
+const washU = { uTime: { value: 0 }, uWash: { value: new THREE.Vector3(0, -999, 0) }, uWashK: { value: 0 } };
+function swayMat(m: THREE.Material) {
+  const c = m.clone();
+  c.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, washU);
+    sh.vertexShader = 'uniform float uTime; uniform vec3 uWash; uniform float uWashK;\n' + sh.vertexShader.replace('#include <project_vertex>', `
+      vec4 wP = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        wP = instanceMatrix * wP;
+        vec3 org = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      #else
+        vec3 org = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      #endif
+      wP = modelMatrix * wP;
+      float hh = max(0.0, wP.y - org.y);
+      vec2 sw = vec2(sin(uTime * 1.3 + org.x * 0.07), cos(uTime * 1.1 + org.z * 0.09)) * 0.006 * hh;
+      vec2 dv = org.xz - uWash.xz; float dd = length(dv);
+      float wk = uWashK * (1.0 - smoothstep(5.0, 30.0, dd)) * (1.0 - smoothstep(4.0, 34.0, abs(uWash.y - org.y - 6.0)));
+      float gust = 0.75 + 0.25 * sin(uTime * 13.0 + org.x);
+      wP.xz += sw + (dv / max(dd, 0.5)) * wk * gust * hh * 0.14;
+      wP.y -= wk * hh * hh * 0.006;
+      vec4 mvPosition = viewMatrix * wP;
+      gl_Position = projectionMatrix * mvPosition;`);
+  };
+  c.customProgramCacheKey = () => 'treesway';
+  return c;
+}
+
+const smooth01 = (x: number) => { const u = Math.max(0, Math.min(1, x)); return u * u * (3 - 2 * u); };
+const STRATA = [new THREE.Color('#c3623a'), new THREE.Color('#de8a55'), new THREE.Color('#a9532f'), new THREE.Color('#e6a06a')];
+const _sc = new THREE.Color();
+function strata(h: number) {
+  const f = h / 7, i = Math.floor(f), u = f - i;
+  const a = STRATA[((i % 4) + 4) % 4], b = STRATA[(((i + 1) % 4) + 4) % 4];
+  return _sc.copy(a).lerp(b, u * u * (3 - 2 * u)).clone();
+}
+function colorFor(h: number, slope: number, n: number, x = 0, z = 0) {
   const c = new THREE.Color();
+  if (Math.hypot(x - CANYON_C.x, z - CANYON_C.z) < 200 && h > 1.0) {
+    // red rock in bands, dry grass on top
+    if (slope > 0.45 || h < 50) return c.copy(STRATA[Math.floor(h / 6) % 4]).multiplyScalar(0.92 + n * 0.16);
+    return c.setRGB(0.72 + n * 0.1, 0.62 + n * 0.08, 0.36);
+  }
   if (h < 1.4) c.setRGB(0.95, 0.86, 0.6);                // sand
   else if (slope > 0.75) c.setRGB(0.58, 0.52, 0.48);      // cliff rock
   else if (h > 120) c.setRGB(0.96, 0.97, 1);              // snow
@@ -85,10 +172,10 @@ function colorFor(h: number, slope: number, n: number) {
 const toonMat = (c: THREE.ColorRepresentation, extra: THREE.MeshToonMaterialParameters = {}) => new THREE.MeshToonMaterial({ color: c, gradientMap: worldToonGrad, ...extra });
 
 /** Instance a Blender prop many times (one InstancedMesh per material). */
-function scatter(group: THREE.Group, name: string, mats: THREE.Matrix4[], shadow = true) {
+function scatter(group: THREE.Group, name: string, mats: THREE.Matrix4[], shadow = true, sway = false) {
   const parts = propParts(name);
   for (const { geo, mat } of parts) {
-    const im = new THREE.InstancedMesh(geo, mat, mats.length);
+    const im = new THREE.InstancedMesh(geo, sway ? swayMat(mat) : mat, mats.length);
     mats.forEach((m, i) => im.setMatrixAt(i, m));
     im.castShadow = shadow; im.receiveShadow = true;
     im.computeBoundingSphere();
@@ -109,7 +196,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const tg = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
   tg.rotateX(-Math.PI / 2);
   const pos = tg.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) pos.setY(i, terrainHeight(pos.getX(i), pos.getZ(i)));
+  for (let i = 0; i < pos.count; i++) pos.setY(i, heightOf(pos.getX(i), pos.getZ(i), true));
   const nonIdx = tg.toNonIndexed();
   nonIdx.computeVertexNormals();
   const p2 = nonIdx.attributes.position as THREE.BufferAttribute;
@@ -120,13 +207,42 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     const cx = (p2.getX(i) + p2.getX(i + 1) + p2.getX(i + 2)) / 3;
     const cz = (p2.getZ(i) + p2.getZ(i + 1) + p2.getZ(i + 2)) / 3;
     const slope = 1 - n2.getY(i);
-    const c = colorFor(cy, slope * 2.2, fbm(cx * 0.05, cz * 0.05, 2));
+    const c = colorFor(cy, slope * 2.2, fbm(cx * 0.05, cz * 0.05, 2), cx, cz);
     for (let k = 0; k < 3; k++) { cols[(i + k) * 3] = c.r; cols[(i + k) * 3 + 1] = c.g; cols[(i + k) * 3 + 2] = c.b; }
   }
   nonIdx.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   const terrain = new THREE.Mesh(nonIdx, toonMat('#ffffff', { vertexColors: true }));
   terrain.receiveShadow = true;
   group.add(terrain);
+  // Red Canyon: its own finer patch of ground so the narrow canyon and its ledges keep their shape
+  {
+    const PS = 420, PN = quality === 'low' ? 120 : 168;
+    const pg = new THREE.PlaneGeometry(PS, PS, PN, PN); pg.rotateX(-Math.PI / 2); pg.translate(CANYON_C.x, 0, CANYON_C.z);
+    const pp = pg.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pp.count; i++) {
+      const x = pp.getX(i), z = pp.getZ(i);
+      const full = heightOf(x, z, false), base = heightOf(x, z, true);
+      pp.setY(i, full > base + 0.01 ? full : base - 0.6);
+    }
+    const pn = pg.toNonIndexed(); pn.computeVertexNormals();
+    const q2 = pn.attributes.position as THREE.BufferAttribute, qn = pn.attributes.normal as THREE.BufferAttribute;
+    const pc = new Float32Array(q2.count * 3);
+    for (let i = 0; i < q2.count; i += 3) {
+      const cy = (q2.getY(i) + q2.getY(i + 1) + q2.getY(i + 2)) / 3, cx = (q2.getX(i) + q2.getX(i + 1) + q2.getX(i + 2)) / 3, cz = (q2.getZ(i) + q2.getZ(i + 1) + q2.getZ(i + 2)) / 3;
+      const slope = (1 - qn.getY(i)) * 2.2;
+      const c = colorFor(cy, slope, fbm(cx * 0.05, cz * 0.05, 2), cx, cz);
+      for (let k = 0; k < 3; k++) {
+        // canyon walls: colour each corner by its own height so the rock layers run in smooth bands
+        const vy = q2.getY(i + k);
+        const rock = Math.hypot(cx - CANYON_C.x, cz - CANYON_C.z) < 200 && cy > 1 && (slope > 0.45 || cy < 50);
+        const cc = rock ? strata(vy) : c;
+        pc[(i + k) * 3] = cc.r; pc[(i + k) * 3 + 1] = cc.g; pc[(i + k) * 3 + 2] = cc.b;
+      }
+    }
+    pn.setAttribute('color', new THREE.BufferAttribute(pc, 3));
+    const patch = new THREE.Mesh(pn, toonMat('#ffffff', { vertexColors: true }));
+    patch.receiveShadow = true; group.add(patch);
+  }
 
   // --- sea
   const sea = new Sea(terrainHeight, WORLD_HALF, quality);
@@ -141,6 +257,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const mid = ['tower_mid_a', 'tower_mid_b', 'tower_round', 'tower_stepped'];
   const low = ['tower_low_a', 'tower_low_b', 'tower_mid_b', 'tower_mid_a'];
   const cityC = new THREE.Vector3(380, 0, -300);
+  const towerBoxes: THREE.Box3[] = [];
   for (let gx = -4; gx <= 4; gx++) for (let gz = -4; gz <= 4; gz++) {
     if (R() < 0.16) continue;
     const x = cityC.x + gx * 34 + (R() - 0.5) * 5, z = cityC.z + gz * 34 + (R() - 0.5) * 5;
@@ -153,13 +270,49 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     const o = add(prop(name), x, gy - 1, z, Math.floor(R() * 4) * Math.PI / 2);
     const roof = (o.userData.roof as number[]) || [0, 20, 0];
     const ry = roof[1];
-    collide(propBox(o, ry + 0.3));
+    const tb = propBox(o, ry + 0.3);
+    collide(tb); towerBoxes.push(tb);
     const up = new THREE.Box3();
     o.traverse((c) => { const m = c as THREE.Mesh; if (!m.isMesh) return; const pa = m.geometry.getAttribute('position') as THREE.BufferAttribute; const v = new THREE.Vector3(); for (let i = 0; i < pa.count; i++) { v.fromBufferAttribute(pa, i); if (v.y > ry + 0.3 && v.y < ry + 30) up.expandByPoint(v.applyMatrix4(m.matrixWorld)); } });
     collide(up);
     rooftops.push(new THREE.Vector3(roof[0], roof[1], roof[2]).applyMatrix4(o.matrixWorld));
   }
   rooftops.sort((a, b) => b.y - a.y);
+  // neon signs on the towers (made-up shop names), glowing brighter at night
+  const neonMats: THREE.MeshBasicMaterial[] = [];
+  {
+    const names = ['SKY PIZZA', 'ROBO CAFE', 'ARCADE', 'NOODLES', 'ROCKET SHOP', 'CINEMA', 'HOTEL', 'ICE CREAM', 'GAMES', 'DONUTS', 'BOLT BURGER', 'COMICS'];
+    const cols = ['#ff4fd8', '#3ff2ff', '#9dff4a', '#ff9a2a', '#ffe24a', '#b07bff'];
+    const NR = rng(21);
+    const picks = towerBoxes.filter((b) => b.max.y - b.min.y > 28).sort(() => NR() - 0.5).slice(0, 12);
+    picks.forEach((b, i) => {
+      const name = names[i % names.length], col = cols[i % cols.length];
+      const tall = name.length <= 6 && NR() < 0.5;
+      const cv = document.createElement('canvas'); cv.width = tall ? 96 : 384; cv.height = tall ? 384 : 96;
+      const g = cv.getContext('2d')!;
+      g.fillStyle = '#17132b'; g.fillRect(0, 0, cv.width, cv.height);
+      g.strokeStyle = col; g.lineWidth = 6; g.shadowColor = col; g.shadowBlur = 12; g.strokeRect(8, 8, cv.width - 16, cv.height - 16);
+      g.font = `900 ${tall ? 54 : 50}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = col; g.shadowBlur = 16;
+      if (tall) name.split('').forEach((ch, k) => g.fillText(ch, 48, 52 + k * ((384 - 80) / Math.max(1, name.length - 1)) * (name.length > 1 ? 1 : 0)));
+      else g.fillText(name, 192, 52);
+      g.shadowBlur = 0; g.fillStyle = 'rgba(255,255,255,.75)';
+      g.font = `900 ${tall ? 54 : 50}px system-ui, sans-serif`;
+      const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(1.15, 1.15, 1.15) });
+      neonMats.push(mat);
+      const w = tall ? 4 : 15, h = tall ? 16 : 4;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      const face = Math.floor(NR() * 4);
+      const y = b.min.y + (b.max.y - b.min.y) * (0.3 + NR() * 0.2);
+      const cx = (b.min.x + b.max.x) / 2, cz = (b.min.z + b.max.z) / 2;
+      if (face === 0) { m.position.set(b.max.x + 0.4, y, cz); m.rotation.y = Math.PI / 2; }
+      else if (face === 1) { m.position.set(b.min.x - 0.4, y, cz); m.rotation.y = -Math.PI / 2; }
+      else if (face === 2) { m.position.set(cx, y, b.max.z + 0.4); }
+      else { m.position.set(cx, y, b.min.z - 0.4); m.rotation.y = Math.PI; }
+      group.add(m);
+    });
+  }
   // harbour cranes on the city's sea front
   for (const [x, z, ry] of [[548, -330, Math.PI / 2], [552, -250, Math.PI / 2], [400, -112, 0]] as const) {
     const gy = Math.max(terrainHeight(x, z), 0);
@@ -262,6 +415,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       if (h < 1.8 || h > 95) continue;
       if (Math.hypot(x - 380, z + 300) < 170) continue; // city
       if (Math.hypot(x, z + 30) < 62 || Math.hypot(x - 60, z - 70) < 22 || Math.hypot(x - 360, z - 420) < 16) continue; // base, pad, lighthouse
+      if (Math.hypot(x - CANYON_C.x, z - CANYON_C.z) < 200 && canyonDist(x, z) < 34) continue; // canyon walls
       const s = 0.85 + R() * 0.7;
       const m = new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.3, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.28), new THREE.Vector3(s, s, s));
       if (h < 14) palms.push(m.multiply(new THREE.Matrix4().makeScale(1.3, 1.3, 1.3)));
@@ -275,7 +429,20 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       const s = 1.2 + R() * (h < 2 ? 4 : 2.5);
       rocks.push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.2, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.28), new THREE.Vector3(s, s * (0.6 + R() * 0.6), s)));
     }
-    scatter(group, 'palm', palms); scatter(group, 'round_tree', rounds); scatter(group, 'pine', pines); scatter(group, 'rock', rocks, false);
+    scatter(group, 'palm', palms, true, true); scatter(group, 'round_tree', rounds, true, true); scatter(group, 'pine', pines, true, true); scatter(group, 'rock', rocks, false);
+  }
+
+  // --- rope bridges across Red Canyon (Blender)
+  for (const t of [0.33, 0.56, 0.76]) {
+    const a = canyonPoint(t), b = canyonPoint(t + 0.01);
+    const tx = b.x - a.x, tz = b.y - a.y, tl = Math.hypot(tx, tz);
+    const px = -tz / tl, pz = tx / tl;
+    const h1 = terrainHeight(a.x + px * 34, a.y + pz * 34), h2 = terrainHeight(a.x - px * 34, a.y - pz * 34);
+    const o = prop('rope_bridge');
+    o.position.set(a.x, Math.min(h1, h2) - 0.3, a.y);
+    o.rotation.y = Math.atan2(px, pz);
+    o.scale.set(1, 1, 1.7);
+    group.add(o);
   }
 
   // --- puffy toon clouds (one instanced mesh); flying into one fills the screen with mist
@@ -320,6 +487,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   placeClouds();
 
   const life = new Life(group, sea, { bA, bB, deckY }, lhP, quality);
+  const extras = new SkyExtras(scene, boxes, peak, quality);
 
   const applySky = () => {
     const p = env.p;
@@ -331,12 +499,22 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     // storms bring the clouds down
     cloudC.forEach((c, i) => { c.p.y = p.rain ? 90 + (i % 5) * 18 : 130 + ((i * 53) % 170); });
     placeClouds();
+    extras.setSky(p, env.sunDir);
+    const night = p.night || 0;
+    setWindowGlow(night);
+    for (const m of neonMats) m.color.setScalar(night ? 2.1 : 1.15);
+    life.setNight(night);
   };
   applySky();
 
   let t = 0;
   return {
-    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life,
+    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life, extras, city: cityC,
+    setWash(p: THREE.Vector3, k: number) { washU.uWash.value.copy(p); washU.uWashK.value = k; },
+    inCanyon(p: THREE.Vector3) {
+      if (Math.hypot(p.x - CANYON_C.x, p.z - CANYON_C.z) > 170) return false;
+      return canyonDist(p.x, p.z) < 26 && p.y < 50;
+    },
     get env() { return env; },
     lighthouse: lhP, boat: boatP, peak,
     bridge: { a: bA, b: bB, deckY },
@@ -356,7 +534,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
         const d = dx * dx + dy * dy + dz * dz;
         if (d < 1.4) best = Math.max(best, Math.min(1, (1.4 - d) / 0.9));
       }
-      return best;
+      return Math.max(best, extras.cloudAt(p));
     },
     update(dt, cam, focus, vel) {
       t += dt;
@@ -366,6 +544,9 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       placeClouds();
       boat.position.y = 0.2 + Math.sin(t * 1.3) * 0.25; boat.rotation.z = Math.sin(t * 0.9) * 0.05;
       life.update(dt, t, focus);
+      extras.update(dt, cam);
+      washU.uTime.value = t;
+      washU.uWashK.value *= Math.exp(-dt * 4);
     },
   } as World;
 }

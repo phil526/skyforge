@@ -91,6 +91,10 @@ export class Sea {
           float spec = pow(max(dot(n, H), 0.0), 220.0);
           water += sunCol * smoothstep(0.25, 0.6, spec) * 0.9;
           water += sunCol * smoothstep(0.75, 1.0, max(dot(reflect(-V, n), sunDir), 0.0)) * 0.25;
+          // twinkles: little stars of light that pop on and off across the water close by
+          float tw = hash(floor(vW.xz * 0.45));
+          float twk = step(0.993, tw) * pow(max(0.0, sin(time * (1.5 + tw * 4.0) + tw * 60.0)), 14.0);
+          water += sunCol * twk * near * 1.6 * step(0.0, sunDir.y);
           // foam: beach lines that roll in, crests, wakes
           float shore = 1.0 - smoothstep(0.0, 0.09, depth);
           float bands = smoothstep(0.55, 0.75, sin(depth * 140.0 - time * 2.4 + noise(vW.xz * 0.08) * 4.0));

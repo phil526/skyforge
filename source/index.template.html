@@ -107,7 +107,22 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 .card .d { font-size: 12.5px; font-weight: 800; color: var(--ink2); flex: 1; }
 .card .best { font-size: 12px; font-weight: 900; }
 .sheet h3 { margin: 12px 0 6px; font-family: var(--comic); font-weight: 400; font-size: 20px; letter-spacing: .06em; color: var(--ink); }
-.skies { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.skies { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.pchint { font-weight: 800; margin: -4px 0 8px; color: var(--ink2); }
+.pcgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; max-height: 58vh; overflow-y: auto; padding: 2px 4px 6px 2px; }
+.pc { border: 3px solid var(--ink); border-radius: 8px; box-shadow: 3px 3px 0 var(--ink); background: #e9e4d6; padding: 5px; transform: rotate(-1.2deg); }
+.pc:nth-child(2n) { transform: rotate(1.4deg); }
+@media (min-width: 900px) and (min-aspect-ratio: 4/3) { .pcgrid { grid-template-columns: repeat(6, 1fr); } }
+.pc img, .pc .pcq { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 4px; background: #c9c2ae; }
+.pc .pcq { display: flex; align-items: center; justify-content: center; font-family: var(--comic); font-size: 34px; color: #8a826d; }
+.pc.got { background: var(--white); }
+.pc .pcn { font-family: var(--comic); font-size: 14px; letter-spacing: .03em; margin-top: 4px; line-height: 1.1; color: var(--ink); }
+.pc:not(.got) .pcn { font-family: inherit; font-weight: 800; font-size: 11.5px; color: var(--ink2); }
+.pctoast { position: fixed; left: 50%; top: calc(var(--safe-t, 0px) + 86px); transform: translate(-50%, -30px) rotate(-2deg); opacity: 0; pointer-events: none; background: var(--white); border: 3px solid var(--ink); border-radius: 10px; box-shadow: 4px 4px 0 var(--ink); padding: 8px 18px; text-align: center; color: var(--ink); transition: opacity .25s, transform .35s cubic-bezier(.2,1.6,.4,1); z-index: 5; }
+.pctoast.on { opacity: 1; transform: translate(-50%, 0) rotate(-2deg); }
+.pctoast .pct { font-family: var(--comic); font-size: 15px; color: var(--red); letter-spacing: .05em; }
+.pctoast .pcn { font-family: var(--comic); font-size: 26px; letter-spacing: .03em; }
+.pctoast .pcc { font-size: 12px; font-weight: 900; color: var(--ink2); }
 .sky { padding: 7px 8px; border: 3px solid var(--ink); border-radius: 10px; box-shadow: 3px 3px 0 var(--ink); background: var(--white); color: var(--ink); font-family: var(--comic); font-size: 17px; letter-spacing: .03em; display: flex; align-items: center; gap: 6px; justify-content: center; }
 .sky .ic { font-size: 20px; }
 .sky.on { background: var(--yellow); }
@@ -254,7 +269,7 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
   #gauge.touchmode { display: block; left: auto; right: auto; left: 50%; transform: translateX(-50%); bottom: calc(6px + var(--safe-b)); min-width: 120px; padding: 3px 10px 5px; }
   #gauge.touchmode .spd { font-size: 22px; }
 }
-@media (max-width: 760px) { .cards { grid-template-columns: repeat(2, 1fr); } .skies { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 760px) { .cards { grid-template-columns: repeat(2, 1fr); } .skies { grid-template-columns: repeat(3, 1fr); } .pcgrid { grid-template-columns: repeat(3, 1fr); } }
 @media (max-height: 500px) and (min-width: 600px) { .cards { grid-template-columns: repeat(4, 1fr); } }
 </style>
 </head>

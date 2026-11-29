@@ -823,8 +823,137 @@ def lamp():
     finish('ws_lamp', p)
 
 
+# ============================================================================== Version 12 additions
+def case():
+    """Hall of Armour display case (glass panes added by the game). Front faces +Z."""
+    p = [B('dc_plinth', (0.96, 0.32, 0.86), (0, 0.16, 0), 'dsteel', bevel=0.02),
+         B('dc_trim', (0.99, 0.04, 0.89), (0, 0.34, 0), 'orange'),
+         B('dc_foot', (1.02, 0.05, 0.92), (0, 0.025, 0), 'black'),
+         B('dc_plate', (0.72, 0.15, 0.02), (0, 0.17, 0.435), 'black'),
+         CY('dc_hex', 0.32, 0.32, 0.02, (0, 0.37, 0), 'grate', verts=6, smooth=False),
+         CY('dc_hexg', 0.2, 0.2, 0.024, (0, 0.37, 0), 'glow', verts=6, smooth=False),
+         B('dc_cap', (0.98, 0.12, 0.88), (0, 2.28, 0), 'dsteel', bevel=0.015),
+         B('dc_capt', (1.0, 0.035, 0.9), (0, 2.21, 0), 'red'),
+         CY('dc_lamp', 0.05, 0.08, 0.06, (0, 2.165, 0.1), 'dsteel', verts=10),
+         CY('dc_bulb', 0.05, 0.05, 0.012, (0, 2.13, 0.1), 'lamp', verts=10)]
+    for x in (-0.465, 0.465):
+        for z in (-0.415, 0.415):
+            p.append(B(f'dc_post{x}{z}', (0.035, 1.86, 0.035), (x, 1.29, z), 'white'))
+    p.append(B('dc_back', (0.9, 1.84, 0.02), (0, 1.29, -0.41), 'navy'))
+    finish('ws_case', p, plate=[0, 0.17, 0.447, 0.68, 0.13], glass=[0, 1.29, 0, 0.93, 1.86, 0.83])
+
+
+def blueprint():
+    """Drafting board on wall brackets; the game draws the live blueprint on it."""
+    p = [B('bp_back', (3.0, 1.9, 0.06), (0, 0, 0), 'navy'),
+         B('bp_ft', (3.12, 0.08, 0.1), (0, 0.99, 0.02), 'wood', bevel=0.01),
+         B('bp_fb', (3.12, 0.08, 0.1), (0, -0.99, 0.02), 'wood', bevel=0.01),
+         B('bp_fl', (0.08, 1.9, 0.1), (-1.54, 0, 0.02), 'wood', bevel=0.01),
+         B('bp_fr', (0.08, 1.9, 0.1), (1.54, 0, 0.02), 'wood', bevel=0.01),
+         B('bp_tray', (2.4, 0.04, 0.16), (0, -1.06, 0.1), 'dsteel'),
+         B('bp_lip', (2.4, 0.06, 0.02), (0, -1.03, 0.18), 'dsteel'),
+         B('bp_br1', (0.1, 0.6, 0.3), (-1.1, 0, -0.18), 'dsteel'),
+         B('bp_br2', (0.1, 0.6, 0.3), (1.1, 0, -0.18), 'dsteel')]
+    for k, x in enumerate((-1.3, -0.45, 0.45, 1.3)):
+        p.append(B(f'bp_clip{k}', (0.14, 0.1, 0.05), (x, 0.93, 0.06), 'steel', bevel=0.01))
+    for k, (x, m) in enumerate([(-0.9, 'red'), (-0.75, 'orange'), (-0.6, 'blue'), (-0.45, 'white')]):
+        p.append(CY(f'bp_pen{k}', 0.015, 0.015, 0.22, (x, -1.02, 0.1), m, axis='x', verts=6))
+    for k, x in enumerate((0.55, 0.85)):
+        p.append(CY(f'bp_roll{k}', 0.045, 0.045, 0.5, (x, -0.99, 0.08 + k * 0.01), 'pipe_white', axis='x', verts=10))
+    # a small lamp clamped over the top
+    p.append(B('bp_la', (0.04, 0.04, 0.4), (0, 1.1, 0.18), 'dsteel'))
+    p.append(CY('bp_lh', 0.06, 0.12, 0.12, (0, 1.06, 0.4), 'orange', verts=10))
+    p.append(CY('bp_lb', 0.11, 0.11, 0.01, (0, 1.0, 0.4), 'lamp', verts=10))
+    finish('ws_blueprint', p, screen=[0, 0, 0.035, 2.9, 1.8, 0, 0])
+
+
+def sweeper():
+    """Little cleaning bot (the brush discs are a separate model that spins)."""
+    p = [CY('sw_skirt', 0.3, 0.28, 0.13, (0, 0.1, 0), 'orange', verts=22),
+         SPH('sw_dome', (0.27, 0.17, 0.27), (0, 0.165, 0), 'white', segs=18, rings=8),
+         TOR('sw_bump', 0.3, 0.028, (0, 0.06, 0), 'rubber', axis='y', maj=24, mn=6),
+         B('sw_face', (0.26, 0.09, 0.06), (0, 0.24, 0.215), 'black', bevel=0.02),
+         SPH('sw_eye1', (0.035, 0.03, 0.015), (-0.055, 0.245, 0.25), 'glow', segs=8, rings=5),
+         SPH('sw_eye2', (0.035, 0.03, 0.015), (0.055, 0.245, 0.25), 'glow', segs=8, rings=5),
+         CY('sw_hex', 0.07, 0.07, 0.012, (0, 0.335, 0), 'orange', verts=6, smooth=False),
+         CY('sw_ant', 0.008, 0.008, 0.2, (0.12, 0.38, -0.1), 'dsteel', verts=5),
+         SPH('sw_antt', (0.025, 0.025, 0.025), (0.12, 0.49, -0.1), 'red_l', segs=8, rings=5)]
+    for s in (-1, 1):
+        p.append(B(f'sw_arm{s}', (0.12, 0.025, 0.04), (s * 0.24, 0.05, 0.17), 'dsteel', ry=s * 0.5))
+        p.append(CY(f'sw_wh{s}', 0.045, 0.045, 0.04, (s * 0.25, 0.045, -0.05), 'rubber', axis='x', verts=10))
+    finish('ws_sweeper', p)
+    q = [CY('swb_disc', 0.08, 0.08, 0.025, (0, 0.02, 0), 'dsteel', verts=10)]
+    for k in range(8):
+        a = k * PI / 4
+        q.append(B(f'swb_t{k}', (0.12, 0.012, 0.022), (math.cos(a) * 0.09, 0.012, math.sin(a) * 0.09), 'yellow', ry=-a))
+    finish('ws_sweeper_brush', q)
+
+
+def weldbench():
+    """Welding bench: a gauntlet clamped on a steel table, a little welding robot arm, a spark curtain."""
+    p = [B('wb_top', (1.6, 0.1, 0.9), (0, 0.85, 0), 'dsteel', bevel=0.01),
+         B('wb_shelf', (1.5, 0.04, 0.8), (0, 0.25, 0), 'grate')]
+    for x in (-0.74, 0.74):
+        for z in (-0.4, 0.4):
+            p.append(B(f'wb_leg{x}{z}', (0.08, 0.85, 0.08), (x, 0.425, z), 'beam'))
+    # the gauntlet being welded, held in a clamp
+    p.append(B('wb_clamp', (0.3, 0.12, 0.2), (0.15, 0.96, 0.05), 'blue', bevel=0.02))
+    p.append(CY('wb_arm', 0.11, 0.09, 0.5, (-0.15, 1.04, 0.05), 'red', axis='x', verts=14))
+    p.append(CY('wb_cuff', 0.12, 0.12, 0.08, (-0.42, 1.04, 0.05), 'white', axis='x', verts=14))
+    p.append(B('wb_fist', (0.16, 0.16, 0.18), (-0.52, 1.04, 0.05), 'white', bevel=0.03))
+    p.append(B('wb_plate', (0.2, 0.02, 0.14), (-0.1, 1.15, 0.05), 'orange'))
+    # welding robot: base, two links, torch pointing down at the seam (weld point in extras)
+    p.append(CY('wb_rb', 0.11, 0.13, 0.1, (0.5, 0.95, -0.25), 'orange', verts=14))
+    p.append(B('wb_r1', (0.08, 0.5, 0.08), (0.5, 1.22, -0.25), 'orange', rz=0.0, bevel=0.01))
+    p.append(SPH('wb_rj', (0.07, 0.07, 0.07), (0.5, 1.47, -0.25), 'dsteel', segs=10, rings=6))
+    p.append(B('wb_r2', (0.5, 0.07, 0.07), (0.25, 1.47, -0.1), 'orange', ry=-0.55, bevel=0.01))
+    p.append(CY('wb_torch', 0.02, 0.035, 0.24, (0.02, 1.33, 0.05), 'steel', verts=8))
+    p.append(CY('wb_tip', 0.012, 0.02, 0.05, (0.02, 1.19, 0.05), 'black', verts=6))
+    # gas bottles and the spark curtain behind
+    for k, (x, m) in enumerate([(-0.9, 'teal'), (-1.12, 'red')]):
+        p.append(CY(f'wb_b{k}', 0.11, 0.11, 1.0, (x, 0.5, -0.3), m, verts=12))
+        p.append(SPH(f'wb_bt{k}', (0.11, 0.07, 0.11), (x, 1.0, -0.3), m, segs=10, rings=5))
+    p.append(B('wb_cf', (1.9, 0.05, 0.05), (0, 1.55, -0.6), 'dsteel'))
+    for x in (-0.95, 0.95):
+        p.append(B(f'wb_cp{x}', (0.05, 1.55, 0.05), (x, 0.775, -0.6), 'dsteel'))
+        p.append(B(f'wb_cfoot{x}', (0.1, 0.04, 0.5), (x, 0.02, -0.6), 'dsteel'))
+    for k in range(6):
+        p.append(B(f'wb_cs{k}', (0.29, 1.1, 0.01), (-0.78 + k * 0.31, 0.95, -0.6 + (k % 2) * 0.012), 'orange'))
+    # a stool
+    p.append(CY('wb_st', 0.17, 0.17, 0.05, (0.55, 0.6, 0.65), 'red', verts=14))
+    p.append(CY('wb_stl', 0.03, 0.03, 0.58, (0.55, 0.29, 0.65), 'dsteel', verts=6))
+    p.append(CY('wb_stb', 0.2, 0.22, 0.03, (0.55, 0.015, 0.65), 'dsteel', verts=12))
+    finish('ws_weldbench', p, weld=[0.02, 1.15, 0.05])
+
+
+def floorbits():
+    """Lived-in floor, in world coords: cables snaking to the walls, cable ramps, mop bucket, wet-floor sign."""
+    y = 0.025
+    p = [tube('fb_c1', [(-2.3, y, 1.55), (-2.9, y, 2.05), (-3.9, y, 2.2), (-5.6, y, 1.9), (-7.0, y, 2.4), (-8.95, y, 2.5), (-8.95, 0.6, 2.5)], 0.03, 'cable'),
+         tube('fb_c2', [(-2.25, y, 1.6), (-2.7, y, 2.3), (-3.3, y, 3.4), (-3.0, y, 5.0), (-3.6, y, 6.8)], 0.025, 'pipe_yel'),
+         tube('fb_c3', [(3.4, y, -2.5), (3.9, y, -2.9), (5.2, y, -2.75), (7.0, y, -2.55), (8.6, y, -2.6), (10.95, y, -2.6), (10.95, 0.8, -2.6)], 0.03, 'cable'),
+         tube('fb_c4', [(-1.45, y, -6.2), (-2.1, y, -5.6), (-2.6, y, -4.6), (-4.6, y, -4.7), (-6.2, y, -5.5), (-7.6, y, -5.7), (-8.95, y, -5.8), (-8.95, 1.0, -5.8)], 0.028, 'pipe_red')]
+    # yellow cable ramps where the cables cross the walkway
+    for k, (x, z, ry) in enumerate([(-3.9, 2.2, 0.15), (5.9, -2.65, 0.1), (-2.6, -4.6, 1.4)]):
+        p.append(B(f'fb_rp{k}', (0.7, 0.05, 0.28), (x, 0.025, z), 'yellow', ry=ry, bevel=0.02))
+        p.append(B(f'fb_rs{k}', (0.12, 0.052, 0.29), (x, 0.026, z), 'black', ry=ry))
+    # mop bucket and the wet floor sign next to the puddle by the door
+    mx, mz = 9.4, -6.4
+    p.append(CY('fb_bk', 0.2, 0.24, 0.34, (mx, 0.2, mz), 'yellow', verts=16))
+    p.append(B('fb_bkw', (0.36, 0.05, 0.3), (mx, 0.37, mz + 0.05), 'dsteel'))
+    for x in (-0.18, 0.18):
+        p.append(CY(f'fb_bkwh{x}', 0.04, 0.04, 0.03, (mx + x, 0.04, mz + 0.18), 'rubber', axis='x', verts=8))
+    p.append(CY('fb_mop', 0.018, 0.018, 1.3, (mx + 0.05, 0.85, mz - 0.05), 'wood', verts=6))
+    p.append(SPH('fb_mopf', (0.1, 0.06, 0.1), (mx + 0.05, 0.42, mz - 0.05), 'white', segs=8, rings=5))
+    sx, sz = 8.5, -5.3
+    for s in (-1, 1):
+        p.append(B(f'fb_sign{s}', (0.42, 0.62, 0.02), (sx, 0.3, sz + s * 0.08), 'yellow', rx=s * 0.27))
+        p.append(B(f'fb_signm{s}', (0.16, 0.16, 0.022), (sx, 0.35, sz + s * 0.081), 'black', rx=s * 0.27, ry=0.785))
+    finish('ws_floorbits', p)
+
+
 for fn in (shell, rig, door, arm, rivet, drone, crane, bench, chest, welder, console, wallscreen, crate, rack,
-           feeder, holo, dock, bay, vent, lamp, weapons):
+           feeder, holo, dock, bay, vent, lamp, weapons, case, blueprint, sweeper, weldbench, floorbits):
     fn()
     print('built', fn.__name__)
 

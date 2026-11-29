@@ -7,6 +7,8 @@ import { wsProp, wsMat, wsToonG, mergeStatic, matSig } from './wsprops';
 import { prop } from './props';
 import { WeldSparks, Puffs, lightBeam, Dust, holoMaterial, holoTime, blobTex, glowTex, holoLabel } from './wsfx';
 import { Rivet, Mood } from './rivet';
+import { HangarExtras } from './wsextra';
+import type { SkyPreset } from './env';
 
 // Rocket Ronnie's suit lab inside the hangar. The room, rig, doors, robot arms, Rivet, drones, crane and
 // furniture are Blender models (tools/blender/workshop_props.py); this file places and animates them,
@@ -97,6 +99,27 @@ function decalTex() {
   // walkway to the parts rack
   g.strokeStyle = 'rgba(240,240,242,0.7)'; g.lineWidth = 0.06 * m; g.setLineDash([0.4 * m, 0.25 * m]);
   g.beginPath(); g.moveTo(...P(-2.6, -1.2)); g.lineTo(...P(-4.4, -2.4)); g.stroke(); g.setLineDash([]);
+  // lived-in: oil stains under the benches, a hot-work box round the welding bench, armour bootprints to the door
+  for (const [ox, oz, orr] of [[-1.5, -6.4, 0.55], [-3.2, -0.2, 0.45], [-7.2, 1.2, 0.5], [3.7, -2.0, 0.4], [-6.0, -6.1, 0.35]]) {
+    for (let k = 0; k < 6; k++) {
+      const [x, y] = P(ox + (Math.random() - 0.5) * orr, oz + (Math.random() - 0.5) * orr); const r = orr * (0.3 + Math.random() * 0.5) * m;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(10,11,16,0.4)'); gr.addColorStop(0.7, 'rgba(10,11,16,0.25)'); gr.addColorStop(1, 'rgba(10,11,16,0)');
+      g.fillStyle = gr; g.beginPath(); g.ellipse(x, y, r, r * (0.6 + Math.random() * 0.4), Math.random() * 3, 0, 7); g.fill();
+    }
+  }
+  { const [cx, cy] = P(-1.45, -6.55); g.save(); g.translate(cx, cy); g.rotate(-0.25);
+    g.strokeStyle = '#ff8514'; g.lineWidth = 0.1 * m; g.setLineDash([0.3 * m, 0.15 * m]); g.strokeRect(-1.5 * m, -0.95 * m, 3.0 * m, 1.9 * m); g.setLineDash([]);
+    g.fillStyle = 'rgba(255,133,20,0.9)'; g.font = `italic 900 ${0.26 * m}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillText('HOT WORK', 0, 1.25 * m);
+    g.restore(); }
+  for (let k = 0; k < 9; k++) {
+    const u = 0.12 + k * 0.1, side = k % 2 ? 1 : -1;
+    const x = 0.4 + 3.4 * u + side * 0.22, z = -2.4 - 5.2 * u;
+    const [cx, cy] = P(x, z); g.save(); g.translate(cx, cy); g.rotate(Math.atan2(-5.2, 3.4) + Math.PI / 2);
+    g.fillStyle = `rgba(16,18,24,${0.32 - k * 0.025})`;
+    g.beginPath(); g.ellipse(0, -0.08 * m, 0.11 * m, 0.15 * m, 0, 0, 7); g.fill();
+    g.beginPath(); g.ellipse(0, 0.16 * m, 0.09 * m, 0.07 * m, 0, 0, 7); g.fill();
+    g.restore();
+  }
   // logo, read from the camera side
   { const [cx, cy] = P(0, 2.95);
     g.save(); g.translate(cx, cy); g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -108,6 +131,10 @@ function decalTex() {
     g.globalCompositeOperation = 'destination-out';
     for (let i = 0; i < 220; i++) { g.fillStyle = `rgba(0,0,0,${0.3 + Math.random() * 0.5})`; g.beginPath(); g.arc((Math.random() - 0.5) * 3.4 * m, (Math.random() - 0.5) * 0.8 * m, Math.random() * 0.03 * m, 0, 7); g.fill(); }
     g.restore(); }
+  // the paint is worn where feet and trolleys go: knock tiny flecks out of everything
+  g.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(0,0,0,${0.2 + Math.random() * 0.5})`; g.beginPath(); g.arc(Math.random() * W, Math.random() * H, Math.random() * 0.035 * m, 0, 7); g.fill(); }
+  g.globalCompositeOperation = 'source-over';
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
 /** glowing hex lift pad on the two hatch halves: colour map and emissive (lines only) map */
@@ -138,11 +165,34 @@ const floorVS = `uniform mat4 textureMatrix; varying vec4 vUvR; varying vec3 vW;
     vec4 mv = viewMatrix * w; vDepth = -mv.z; gl_Position = projectionMatrix * mv; }`;
 const floorFS = `uniform vec3 color; uniform sampler2D tDiffuse; uniform sampler2D tPlates; uniform sampler2D tDecal;
   uniform float amb; uniform float spotK; uniform float sunK; uniform float alarm; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;
-  uniform vec4 decRect;
+  uniform vec4 decRect; uniform float time; uniform float wet; uniform vec3 doorCol; uniform vec4 puddles[5];
   varying vec4 vUvR; varying vec3 vW; varying float vDepth;
+  float fh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float fn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+    return mix(mix(fh(i), fh(i+vec2(1,0)), f.x), mix(fh(i+vec2(0,1)), fh(i+vec2(1,1)), f.x), f.y); }
   void main(){
     vec3 base = texture2D(tPlates, vW.xz / 4.0).rgb;
     float gloss = smoothstep(0.03, 0.06, dot(base, vec3(0.3, 0.59, 0.11)));
+    // grime: darker along the walls and in blotches
+    float wallD = min(min(vW.x + 9.0, 11.0 - vW.x), vW.z + 8.0);
+    float blot = fn(vW.xz * 0.7) * 0.6 + fn(vW.xz * 2.3) * 0.4;
+    base *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 2.2, wallD)) - 0.12 * smoothstep(0.55, 0.8, blot);
+    // puddles: dark, glassy, with rain ripples when it's wet outside
+    float pud = 0.0; vec2 rip = vec2(0.0);
+    for (int i = 0; i < 5; i++) {
+      vec4 p = puddles[i];
+      if (p.w <= 0.0) continue;
+      vec2 d = vW.xz - p.xy;
+      float e = length(d * vec2(1.0, 1.35)) + (fn(vW.xz * 1.6 + float(i) * 7.0) - 0.5) * 0.55 * p.z;
+      pud = max(pud, smoothstep(p.z, p.z * 0.75, e) * p.w);
+    }
+    if (pud > 0.0 && wet > 0.0) {
+      vec2 cell = floor(vW.xz * 2.2); vec2 cp = (cell + 0.5) / 2.2;
+      float ph = fract(time * 0.9 + fh(cell) * 7.0);
+      float rr = length(vW.xz - cp) - ph * 0.3;
+      float ring = sin(rr * 70.0) * smoothstep(0.05, 0.0, abs(rr)) * (1.0 - ph) * step(0.45, fh(cell + 3.0));
+      rip = vec2(ring) * 0.006 * wet;
+    }
     vec2 du = vec2((vW.x - decRect.x) / decRect.z, 1.0 - (vW.z - decRect.y) / decRect.w);
     if (du.x > 0.0 && du.x < 1.0 && du.y > 0.0 && du.y < 1.0) { vec4 d = texture2D(tDecal, du); base = mix(base, d.rgb, d.a); gloss *= 1.0 - d.a * 0.35; }
     float r2 = dot(vW.xz, vW.xz);
@@ -151,15 +201,21 @@ const floorFS = `uniform vec3 color; uniform sampler2D tDiffuse; uniform sampler
     // sunlight through the open door
     float door = smoothstep(-2.5, -1.5, vW.x) * smoothstep(10.5, 9.5, vW.x) * exp(-max(0.0, vW.z + 8.0) * 0.18);
     col += base * sunK * door * vec3(1.6, 1.25, 0.85);
+    col += base * doorCol * door;
     col += vec3(0.5, 0.03, 0.02) * alarm * exp(-r2 / 40.0);
     // blurred reflection, stronger at grazing angles
-    vec2 ruv = vUvR.xy / vUvR.w;
+    vec2 ruv = vUvR.xy / vUvR.w + rip * pud;
+    col *= 1.0 - 0.45 * pud;
     float bl = 0.0035;
     vec3 refl = texture2D(tDiffuse, ruv).rgb * 0.4 + (texture2D(tDiffuse, ruv + vec2(bl, 0.0)).rgb + texture2D(tDiffuse, ruv - vec2(bl, 0.0)).rgb
       + texture2D(tDiffuse, ruv + vec2(0.0, bl * 1.6)).rgb + texture2D(tDiffuse, ruv - vec2(0.0, bl * 1.6)).rgb) * 0.15;
     vec3 V = normalize(cameraPosition - vW);
     float fres = 0.2 + 0.45 * pow(1.0 - max(V.y, 0.0), 4.0);
-    col += refl * fres * gloss * color;
+    col += refl * mix(fres * gloss, 0.75, pud) * color;
+    // puddles catch the light: a cool sheen, a lighter rim and rain rings
+    col += pud * (0.05 + 0.3 * pow(1.0 - max(V.y, 0.0), 3.0)) * vec3(0.55, 0.66, 0.82) * amb;
+    col += clamp(pud * (1.0 - pud) * 4.0, 0.0, 1.0) * 0.05;
+    col += pud * abs(rip.x) * 22.0 * vec3(0.7, 0.8, 0.95);
     col = mix(col, fogColor, smoothstep(fogNear, fogFar, vDepth));
     gl_FragColor = vec4(col, 1.0);
   }`;
@@ -315,6 +371,8 @@ export class Workshop {
   private paintMist = 0;
   private fitK = 0;
   private fill = new THREE.DirectionalLight('#cfe3ff', 0.45);
+  private extras!: HangarExtras;
+  private beamSky = 1;
 
   constructor() {
     const s = this.scene;
@@ -368,6 +426,8 @@ export class Workshop {
           color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, tPlates: { value: null }, tDecal: { value: null },
           amb: { value: 1 }, spotK: { value: 0 }, sunK: { value: 0 }, alarm: { value: 0 }, fogColor: { value: new THREE.Color() }, fogNear: { value: 16 }, fogFar: { value: 36 },
           decRect: { value: new THREE.Vector4(DEC.x0, DEC.z0, DEC.w, DEC.h) },
+          time: { value: 0 }, wet: { value: 0 }, doorCol: { value: new THREE.Color(0, 0, 0) },
+          puddles: { value: [new THREE.Vector4(8.9, -6.0, 0.95, 1), new THREE.Vector4(-2.2, -3.2, 0.42, 1), new THREE.Vector4(-6.9, -2.0, 0.5, 1), new THREE.Vector4(3.0, -7.2, 1.5, 0), new THREE.Vector4(-0.3, -7.45, 1.0, 0)] },
         },
         vertexShader: floorVS, fragmentShader: floorFS,
       },
@@ -449,16 +509,47 @@ export class Workshop {
     }
     // view through the door: sky + sea with sparkles, drifting clouds, boats going by
     this.skyMat = new THREE.ShaderMaterial({
-      uniforms: { time: { value: 0 } }, fog: false,
+      uniforms: {
+        time: { value: 0 }, top: { value: new THREE.Color(0.2, 0.55, 0.95) }, hor: { value: new THREE.Color(0.75, 0.9, 1.0) }, sea: { value: new THREE.Color(0.1, 0.6, 0.78) },
+        sunCol: { value: new THREE.Color(1, 0.95, 0.85) }, sunPos: { value: new THREE.Vector2(0.75, 0.9) }, sunK: { value: 0.6 }, rain: { value: 0 }, night: { value: 0 }, sunR: { value: 0.04 },
+      }, fog: false,
       vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} ',
-      fragmentShader: `uniform float time; varying vec2 vUv;
+      fragmentShader: `uniform float time; uniform vec3 top; uniform vec3 hor; uniform vec3 sea; uniform vec3 sunCol; uniform vec2 sunPos; uniform float sunK; uniform float rain; uniform float night; uniform float sunR;
+        varying vec2 vUv;
         float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-        void main(){ vec3 top=vec3(0.2,0.55,0.95); vec3 hor=vec3(0.75,0.9,1.0); vec3 sea=vec3(0.1,0.6,0.78);
+        void main(){
           vec3 c;
-          if (vUv.y > 0.32) c = mix(hor, top, (vUv.y - 0.32) / 0.68);
-          else { c = mix(sea * 0.8, sea, vUv.y / 0.32); vec2 cell = floor(vec2(vUv.x * 90.0, vUv.y * 160.0));
-            float sp = step(0.985, h(cell + floor(time * 2.0))); c += vec3(1.2) * sp * smoothstep(0.0, 0.3, vUv.y); c = mix(c, hor, smoothstep(0.26, 0.32, vUv.y)); }
-          gl_FragColor=vec4(c,1.0);} `,
+          vec2 d = (vUv - sunPos) * vec2(2.0, 1.0);
+          float r = length(d);
+          if (vUv.y > 0.32) {
+            c = mix(hor, top, pow((vUv.y - 0.32) / 0.68, 0.8));
+            float disc = smoothstep(sunR, sunR * 0.8, r);
+            if (night > 0.5) disc *= 1.0 - 0.25 * step(0.6, h(floor(vUv * 90.0)));   // moon craters
+            c += sunCol * (disc * 1.1 + exp(-r * 8.0) * 0.4) * sunK;
+            if (night > 0.0) {
+              vec2 cell = floor(vUv * vec2(170.0, 85.0));
+              float st = step(0.982, h(cell)) * (0.55 + 0.45 * sin(time * 2.5 + h(cell + 7.0) * 40.0));
+              c += vec3(st) * night * smoothstep(0.34, 0.5, vUv.y);
+            }
+          } else {
+            c = mix(sea * 0.8, sea, vUv.y / 0.32);
+            vec2 cell = floor(vec2(vUv.x * 90.0, vUv.y * 160.0));
+            float sp = step(0.985, h(cell + floor(time * 2.0)));
+            c += vec3(1.2) * sp * smoothstep(0.0, 0.3, vUv.y) * (1.0 - 0.8 * rain) * (1.0 - 0.95 * night);
+            // the sun (or moon) path glittering on the water
+            float path = exp(-abs(vUv.x - sunPos.x) * 16.0) * smoothstep(0.02, 0.3, vUv.y);
+            c += sunCol * path * sunK * 0.5 * step(0.5, h(vec2(floor(vUv.x * 120.0), floor(vUv.y * 200.0 + time * 3.0))));
+            c = mix(c, hor, smoothstep(0.26, 0.32, vUv.y));
+          }
+          if (rain > 0.0) {
+            vec2 q = vec2(vUv.x * 70.0 + vUv.y * 10.0, vUv.y * 7.0 + time * 6.0);
+            float col = floor(q.x);
+            float seg = fract(q.y + h(vec2(col, 1.0)) * 13.0);
+            float streak = step(0.55, h(vec2(col, floor(q.y + h(vec2(col, 1.0)) * 13.0)))) * smoothstep(0.0, 0.1, seg) * smoothstep(0.6, 0.3, seg) * smoothstep(0.5, 0.0, abs(fract(q.x) - 0.5));
+            c = mix(c, vec3(0.85, 0.9, 1.0), streak * 0.4 * rain);
+          }
+          gl_FragColor = vec4(c, 1.0);
+        }`,
     });
     const sky = new THREE.Mesh(new THREE.PlaneGeometry(16, 8), this.skyMat);
     sky.position.set(4, 4, -11); s.add(sky);
@@ -505,14 +596,17 @@ export class Workshop {
     put('ws_crate', -6.6, -6.4, 0.3); put('ws_crate', -5.7, -6.6, -0.2); put('ws_crate', -6.2, -6.5, 0.1, 0.7);
     const dock = put('ws_dock', -3.3, -0.5, 0.5);
     this.dockSeat = dock.position.clone().add(new THREE.Vector3(0, 1.45, 0));
-    for (const [x, z] of [[-4.3, 1.3], [4.2, 1.8], [-1.2, -5.2]]) { put('ws_vent', x, z); this.vents.push({ p: new THREE.Vector3(x, 0.08, z), next: 1 + Math.random() * 5, on: 0 }); }
+    for (const [x, z] of [[-4.3, 1.3], [4.2, 1.8], [-4.0, -5.7]]) { put('ws_vent', x, z); this.vents.push({ p: new THREE.Vector3(x, 0.08, z), next: 1 + Math.random() * 5, on: 0 }); }
+    // Version 12: Hall of Armour, welding bench, sweeper bots, floor cables
+    this.extras = new HangarExtras(s, this.weld, this.puffs, (o) => this.markReflect(o));
     // screens: console monitor and two big wall screens
     const con = put('ws_console', -2.45, 1.7, 0.6);
     this.addScreen(con, 512, 300, (g, t) => this.drawConsole(g, t));
     const w1 = put('ws_wallscreen', -6.6, -7.86, 0, 2.5);
-    this.addScreen(w1, 768, 420, (g, t) => this.drawSuitScreen(g, t));
-    const w2 = put('ws_wallscreen', -3.75, -7.86, 0, 2.5);
-    this.addScreen(w2, 768, 420, (g, t) => this.drawOpsScreen(g, t));
+    this.addScreen(w1, 768, 420, (g, t) => this.drawOpsScreen(g, t));
+    // the live blueprint board (Blender frame; the picture is drawn from the suit itself)
+    const bp = put('ws_blueprint', -3.85, -7.86, 0, 2.5);
+    this.addScreen(bp, 1024, 636, (g, t) => this.extras.drawBlueprint(g, t, this.info));
     // racks with real spare parts
     this.buildRacks();
     // bake the still furniture and the display racks into a few big meshes (far fewer draw calls on iPad)
@@ -684,33 +778,6 @@ export class Workshop {
     for (let x = 0; x < W; x += 6) { const y = H - 40 + Math.sin(x * 0.05 + t * 6) * 14 * Math.sin(x * 0.013 + t); x ? g.lineTo(x, y) : g.moveTo(x, y); }
     g.stroke();
   }
-  private drawSuitScreen(g: CanvasRenderingContext2D, t: number) {
-    const W = g.canvas.width, H = g.canvas.height;
-    g.fillStyle = '#061624'; g.fillRect(0, 0, W, H);
-    g.strokeStyle = 'rgba(64,242,255,0.15)'; g.lineWidth = 1;
-    for (let x = 0; x < W; x += 32) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
-    for (let y = 0; y < H; y += 32) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
-    g.fillStyle = '#ff8514'; g.font = 'italic 900 40px system-ui, sans-serif'; g.fillText('SUIT STATUS', 24, 54);
-    g.fillStyle = '#ffffff'; g.font = '800 28px system-ui, sans-serif'; g.fillText(this.info.name, 24, 92);
-    // blueprint figure
-    const cx = 590, cy = 220;
-    g.strokeStyle = '#40f2ff'; g.lineWidth = 4;
-    g.strokeRect(cx - 26, cy - 150, 52, 46); // helmet
-    g.beginPath(); g.moveTo(cx - 70, cy - 96); g.lineTo(cx + 70, cy - 96); g.lineTo(cx + 50, cy + 10); g.lineTo(cx - 50, cy + 10); g.closePath(); g.stroke();
-    g.beginPath(); for (let k = 0; k <= 6; k++) { const a = Math.PI / 6 + k * Math.PI / 3; k ? g.lineTo(cx + Math.cos(a) * 18, cy - 56 + Math.sin(a) * 18) : g.moveTo(cx + Math.cos(a) * 18, cy - 56 + Math.sin(a) * 18); } g.stroke();
-    for (const s of [-1, 1]) {
-      g.strokeRect(cx + s * 92 - 18, cy - 90, 36, 120);
-      g.strokeRect(cx + s * 28 - 20, cy + 16, 40, 150);
-    }
-    const sy = cy - 160 + ((t * 120) % 340);
-    g.fillStyle = 'rgba(64,242,255,0.25)'; g.fillRect(cx - 130, sy, 260, 6);
-    // stat bars
-    this.info.stats.forEach(([n, v], i) => {
-      const y = 140 + i * 62;
-      g.fillStyle = '#9fd8ff'; g.font = '800 22px system-ui, sans-serif'; g.fillText(n, 24, y);
-      for (let k = 0; k < 10; k++) { g.fillStyle = k < v ? (v >= 8 ? '#ff8514' : '#40f2ff') : 'rgba(64,242,255,0.15)'; g.fillRect(24 + k * 34, y + 10, 28, 22); }
-    });
-  }
   private drawOpsScreen(g: CanvasRenderingContext2D, t: number) {
     const W = g.canvas.width, H = g.canvas.height;
     g.fillStyle = '#061624'; g.fillRect(0, 0, W, H);
@@ -726,7 +793,7 @@ export class Workshop {
     g.fillStyle = '#ffd23a';
     for (const [bx, by] of [[0.4, -0.3], [-0.5, 0.2], [0.15, 0.6]]) { g.beginPath(); g.arc(cx + bx * R, cy + by * R, 7, 0, 7); g.fill(); }
     g.fillStyle = '#e9fdff'; g.font = '800 26px system-ui, sans-serif';
-    const rows = ['WEATHER: CLEAR', 'WIND: 12 KNOTS', 'LAUNCH BAY: READY', 'CREW DRONES: 3', `RIVET: ${(this.rivet?.currentMood ?? "happy").toUpperCase()}`];
+    const rows = [`WEATHER: ${this.weather}`, this.weather === 'RAIN' ? 'WIND: 24 KNOTS' : 'WIND: 12 KNOTS', 'LAUNCH BAY: READY', 'CREW DRONES: 3', `RIVET: ${(this.rivet?.currentMood ?? "happy").toUpperCase()}`];
     rows.forEach((r, i) => g.fillText(r, 400, 120 + i * 48));
     for (let k = 0; k < 12; k++) { const h = 20 + 40 * (0.5 + 0.5 * Math.sin(t * 2 + k)); g.fillStyle = k % 3 ? '#40f2ff' : '#ff8514'; g.fillRect(400 + k * 28, H - 30 - h, 20, h); }
   }
@@ -977,6 +1044,42 @@ export class Workshop {
   salute(k: number) { this.rivet.salute(k); }
   get helperObj() { return this.helper; }
   rivetMood(m: Mood, secs = 2.5) { this.rivet.setMood(m, secs); this.idleT = 0; }
+  /** The view through the door, the light spilling in and the puddles follow the sky picked for flying. */
+  setSky(p: SkyPreset) {
+    const u = this.skyMat.uniforms, night = p.night || 0;
+    (u.top.value as THREE.Color).set(p.top);
+    (u.hor.value as THREE.Color).set(p.bot).lerp(new THREE.Color(p.mid), 0.35);
+    (u.sea.value as THREE.Color).set(p.seaDeep).lerp(new THREE.Color(p.seaShallow), 0.45);
+    (u.sunCol.value as THREE.Color).set(night ? '#e9efff' : p.sunCol);
+    u.sunK.value = p.sunSize > 0 ? (night ? 0.75 : 0.9) : 0;
+    u.sunR.value = night ? 0.03 : 0.04 * Math.max(0.8, p.sunSize);
+    (u.sunPos.value as THREE.Vector2).set(night ? 0.28 : 0.74, night ? 0.74 : Math.min(0.92, 0.33 + p.elev * 0.75));
+    u.rain.value = p.rain; u.night.value = night;
+    for (const c of this.clouds) (c.material as THREE.MeshBasicMaterial).color.set(p.rain ? '#aab3c0' : p.cloud);
+    for (const c of this.clouds) c.visible = p.cloudCover > 0.5;
+    // light from outside: warm on sunny days, grey in the rain, moonlight blue at night
+    const spill = new THREE.Color(night ? '#5f78c0' : p.rain ? '#8d9aac' : p.sunCol).multiplyScalar(night ? 0.18 : p.rain ? 0.2 : 0.3);
+    (this.floorU.doorCol.value as THREE.Color).copy(spill);
+    this.sunIn.color.set(night ? '#9fb4ff' : p.sunCol);
+    this.beamSky = night ? 0.25 : p.rain ? 0.3 : p.elev < 0.12 ? 0.8 : 1;
+    for (const b of this.beams) ((b.material as THREE.ShaderMaterial).uniforms.color.value as THREE.Color).set(night ? '#a9bcff' : p.rain ? '#dfe6f0' : '#ffe2b0');
+    // rain blows in under the door and the puddles grow
+    this.floorU.wet.value = p.rain;
+    const pud = this.floorU.puddles.value as THREE.Vector4[];
+    pud[0].z = p.rain ? 1.25 : 0.95; pud[3].w = p.rain; pud[4].w = p.rain;
+    this.weather = night ? 'CLEAR NIGHT' : p.rain ? 'RAIN' : p.elev < 0.12 ? 'SUNSET' : 'CLEAR';
+  }
+  weather = 'CLEAR';
+  private glanceT = 0;
+  private glanceK = 0;
+  private glanceI = 0;
+  private baseFov = 40;
+  /** look up at Mark i's display case for a moment (i: 0-5) */
+  glanceHall(i: number) { if (this.cinematic) return; this.glanceI = i; this.glanceT = 1.9; this.extras.select(i); }
+
+  /** Redraw the blueprint board after the suit's parts change (main calls this before drawing). */
+  bakeBlueprint(renderer: THREE.WebGLRenderer, dt: number) { this.extras.bakeBlueprint(renderer, this.suit, this.jobs.length > 0 || this.cinematic, dt); }
+
   set rivetTalking(on: boolean) { this.rivet.talking = on; }
 
   helperScreenPos(w: number, h: number) {
@@ -1001,7 +1104,7 @@ export class Workshop {
 
   resize(w: number, h: number) {
     this.camera.aspect = w / h;
-    this.camera.fov = w / h < 1.2 ? 52 : 40;
+    this.camera.fov = this.baseFov = w / h < 1.2 ? 52 : 40;
     this.camera.updateProjectionMatrix();
     const pr = Math.min(devicePixelRatio, 1.25) * 0.5;
     this.floor.getRenderTarget().setSize(Math.max(64, Math.round(w * pr)), Math.max(64, Math.round(h * pr)));
@@ -1036,12 +1139,25 @@ export class Workshop {
       // gentle handheld sway
       const sw = 0.012 + 0.01 * k;
       this.camera.position.set(cx + Math.sin(this.t * 0.71) * sw, ty + Math.sin(pitch) * dist + 0.3 + Math.sin(this.t * 0.53 + 1.3) * sw * 0.8, cz + Math.sin(this.t * 0.37 + 2) * sw);
-      this.camera.lookAt(Math.sin(this.t * 0.43) * sw * 0.5, ty + Math.sin(this.t * 0.61) * sw * 0.4, 0);
+      // picking a Mark glances up at its case in the Hall of Armour on the catwalk, then back to the suit
+      this.glanceT -= dt;
+      this.glanceK += ((this.glanceT > 0 ? 1 : 0) - this.glanceK) * (1 - Math.exp(-dt * (this.glanceT > 0 ? 3.2 : 2.4)));
+      const gk = this.glanceK * this.glanceK * (3 - 2 * this.glanceK);
+      const look = new THREE.Vector3(Math.sin(this.t * 0.43) * sw * 0.5, ty + Math.sin(this.t * 0.61) * sw * 0.4, 0);
+      if (gk > 0.001) {
+        // swoop up over the rig's cross beam (rising first) to a spot in front of the catwalk
+        const cp = this.camera.position, gy = Math.sqrt(gk);
+        cp.set(cp.x + (-3.0 - cp.x) * gk, cp.y + (6.2 - cp.y) * gy, cp.z + (-2.9 - cp.z) * gk);
+        look.lerp(this.extras.casePos(this.glanceI), gk);
+      }
+      this.camera.lookAt(look);
       this.camera.rotateZ(Math.sin(this.t * 0.29) * 0.004);
+      const fov = this.baseFov + (this.baseFov * 0.72 - this.baseFov) * gk;
+      if (Math.abs(this.camera.fov - fov) > 0.01) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
       if (this.screenShift && k < 0.5) this.camera.setViewOffset(1000, 1000, this.screenShift * 1000 * (1 - k * 2), 0, 1000, 1000); else this.camera.clearViewOffset();
       // background blur in close-ups and in the show-off view
       this.focusDist = this.camera.position.distanceTo(new THREE.Vector3(0, ty, 0));
-      this.dof = Math.max(Math.min(1, Math.max(0, (5.0 * S - dist) / (1.6 * S))), k * 0.7);
+      this.dof = Math.max(Math.min(1, Math.max(0, (5.0 * S - dist) / (1.6 * S))), k * 0.7) * (1 - gk);
       // show-off lighting: two front spots, a darker room
       if (k > 0.002) {
         for (let i = 0; i < 2; i++) { const sp = this.spots[i]; sp.light.intensity = 6 * k; sp.cone.visible = true; (sp.cone.material as THREE.ShaderMaterial).uniforms.k.value = 0.45 * k; }
@@ -1074,6 +1190,9 @@ export class Workshop {
     // effects
     this.weld.update(dt);
     this.puffs.update(dt);
+    const mk = /^MK(\d)\b/.exec(this.info.name);
+    this.extras.select(mk ? +mk[1] - 1 : -1);
+    this.extras.update(dt, this.t, Math.max(0.3, this.lights.hemi.intensity / this.lights.base[0]));
     this.dust.update(dt, this.t);
     const pos = this.sparksOld.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < this.sparkLife.length; i++) {
@@ -1092,7 +1211,8 @@ export class Workshop {
     fu.spotK.value = this.spots.reduce((a, sp) => a + sp.light.intensity, 0) / 30;
     fu.sunK.value = this.sunIn.intensity / 2.5;
     fu.alarm.value = this.beacons[0].light.intensity / 30;
-    for (const b of this.beams) (b.material as THREE.ShaderMaterial).uniforms.k.value = Math.max(0.15, L.hemi.intensity / L.base[0]) * (1 - 0.5 * this.showK);
+    for (const b of this.beams) (b.material as THREE.ShaderMaterial).uniforms.k.value = Math.max(0.15, L.hemi.intensity / L.base[0]) * (1 - 0.5 * this.showK) * this.beamSky;
+    this.dust.points.visible = this.beamSky > 0.2;
 
     // screens redraw ~8 times a second
     this.screenT -= dt;
@@ -1300,6 +1420,7 @@ export class Workshop {
     }
     for (const cl of this.clouds) { cl.position.x += dt * 0.08; if (cl.position.x > 13) cl.position.x = -5; }
     this.skyMat.uniforms.time.value = t;
+    this.floorU.time.value = t;
   }
 }
 

@@ -5,7 +5,8 @@ import { loadSuitLibrary, Suit, suitTime } from './suit';
 import { Post, makeFx } from './post';
 import { loadProps } from './props';
 import { loadWorkshopProps } from './wsprops';
-import { SKIES, SkyId } from './env';
+import { SKIES, SkyId, PRESET } from './env';
+import { LANDMARKS } from './skyextra';
 import { Workshop } from './workshop';
 import { SuitUp } from './suitup';
 import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
@@ -63,7 +64,7 @@ const fmt = (t: number) => { const m = Math.floor(t / 60), s = t - m * 60; retur
 const padHint = (k: string, cls: string, text: string) => `<span class="k ${cls}">${k}</span>${text}`;
 
 // ------------------------------------------------------------------ app state
-type Screen = 'title' | 'workshop' | 'missions' | 'suitup' | 'flight' | 'pause' | 'results';
+type Screen = 'title' | 'workshop' | 'missions' | 'postcards' | 'suitup' | 'flight' | 'pause' | 'results';
 let screen: Screen = 'title';
 let ws: Workshop;
 let world: World | null = null;
@@ -236,6 +237,8 @@ function applyPreset(id: string) {
   sfx.whirr(0.5);
   say(p.id === 'guardian' ? 'The Guardian MK! Biggest suit we have. Careful, it is heavy!' : `${p.name} ${p.tag} coming right up!`, 3, 'r_' + p.id);
   ws.rivetMood('happy', 2.5);
+  const hall = PRESETS.filter((x) => x.id !== 'guardian').indexOf(p);
+  if (hall >= 0) ws.glanceHall(hall);
   focusCam(); renderOpts(); renderStats(); saveLoadout();
 }
 
@@ -327,16 +330,74 @@ function openMissions() {
   const skyBtns: HTMLElement[] = [];
   for (const sk of SKIES) {
     const b = el('button', 'sky' + (sk.id === skyId ? ' on' : ''), `<span class="ic">${sk.icon}</span>${sk.name}`, skyRow);
-    b.onclick = () => { sfx.click(); skyId = sk.id; store.set('sky', skyId); skyBtns.forEach((x, i) => x.classList.toggle('on', SKIES[i].id === skyId)); };
+    b.onclick = () => { sfx.click(); skyId = sk.id; store.set('sky', skyId); ws.setSky(PRESET[skyId]); skyBtns.forEach((x, i) => x.classList.toggle('on', SKIES[i].id === skyId)); };
     skyBtns.push(b); items.push(b);
   }
   const row = el('div', 'row', '', missionsSheet);
+  const pcBtn = el('button', 'btn', `📮 POSTCARDS ${Object.keys(postcards).length}/${LANDMARKS.length}`, row);
+  pcBtn.onclick = () => { sfx.click(); openPostcards(); };
   const back = el('button', 'btn', 'BACK TO WORKSHOP', row);
   back.onclick = () => closeMissions();
-  items.push(back);
+  items.push(pcBtn, back);
   missionMenu.set(items, 4, Math.max(0, MISSIONS.findIndex((m) => m.id === missionId)));
   missionMenu.onBack = closeMissions;
 }
+// postcards: one for every special place you find while flying, with a snapshot of the moment
+const postcards: Record<string, string> = store.get('postcards', {});
+const pcEl = el('div', 'overlay hide', '', ui);
+const pcSheet = el('div', 'panel sheet', '', pcEl);
+const pcMenu = new Menu(pcSheet);
+function openPostcards() {
+  missionsEl.classList.add('hide');
+  pcEl.classList.remove('hide');
+  pcSheet.innerHTML = `<h2>POSTCARDS ${Object.keys(postcards).length}/${LANDMARKS.length}</h2><div class="pchint">Fly to special places to collect them all!</div>`;
+  const grid = el('div', 'pcgrid', '', pcSheet);
+  for (const L of LANDMARKS) {
+    const got = postcards[L.id];
+    const c = el('div', 'pc' + (got ? ' got' : ''), '', grid);
+    c.innerHTML = typeof got === 'string' && got.startsWith('data:image/') ? `<img src="${got}" alt="">` : `<div class="pcq">${got ? L.emoji : '?'}</div>`;
+    el('div', 'pcn', got ? `${L.emoji} ${L.name}` : L.blurb, c);
+  }
+  const row = el('div', 'row', '', pcSheet);
+  const back = el('button', 'btn', 'BACK', row);
+  back.onclick = () => closePostcards();
+  pcMenu.set([back], 1, 0);
+  pcMenu.onBack = closePostcards;
+  screen = 'postcards';
+}
+function closePostcards() { sfx.click(); pcEl.classList.add('hide'); openMissions(); }
+let pcCheckT = 0, pcSnap: string | null = null;
+function checkPostcards(dt: number) {
+  pcCheckT -= dt;
+  if (pcCheckT > 0 || !world || !pilot) return;
+  pcCheckT = 0.25;
+  const id = world.extras.landmarkAt(pilot.pos, pilot.landed, pilot.onRoof, { city: world.city, lighthouse: world.lighthouse, peak: world.peak, inCanyon: world.inCanyon(pilot.pos) });
+  if (!id || postcards[id]) return;
+  const L = LANDMARKS.find((x) => x.id === id)!;
+  postcards[id] = '1';
+  store.set('postcards', postcards);
+  pcSnap = id;
+  sfx.chime([784, 988, 1319, 1568], 0.08, 0.16);
+  pcToast.innerHTML = `<div class="pct">📮 NEW POSTCARD!</div><div class="pcn">${L.emoji} ${L.name}</div><div class="pcc">${Object.keys(postcards).length} of ${LANDMARKS.length}</div>`;
+  pcToast.classList.add('on'); pcToastT = 3.2;
+}
+/** right after the frame is drawn: keep a little picture of it on the postcard */
+function snapPostcard() {
+  if (!pcSnap) return;
+  const id = pcSnap; pcSnap = null;
+  try {
+    const c = document.createElement('canvas'); c.width = 240; c.height = 135;
+    const g = c.getContext('2d')!;
+    const sw = canvas.width, sh = canvas.height, ar = 240 / 135;
+    const w = Math.min(sw, sh * ar), h = w / ar;
+    g.drawImage(canvas, (sw - w) / 2, (sh - h) / 2, w, h, 0, 0, 240, 135);
+    postcards[id] = c.toDataURL('image/jpeg', 0.72);
+    store.set('postcards', postcards);
+  } catch { /* keep the stamp */ }
+}
+const pcToast = el('div', 'pctoast', '', ui);
+let pcToastT = 0;
+
 function closeMissions() { sfx.click(); missionsEl.classList.add('hide'); screen = 'workshop'; sfx.music('workshop', { fade: 1.5 }); }
 
 // pause
@@ -765,6 +826,7 @@ function step(dt: number) {
     if (screen === 'flight') { updateFlightHints(); showTouch(true); }
   }
   if (flashT > 0) { flashT -= dt; if (flashT <= 0) flash.classList.remove('on'); }
+  if (pcToastT > 0) { pcToastT -= dt; if (pcToastT <= 0) pcToast.classList.remove('on'); }
 
   if (screen === 'title') {
     for (const a of acts) if (a === 'ok' || a === 'start') startGame();
@@ -776,7 +838,7 @@ function step(dt: number) {
     cine?.render(renderer, (sc, cam) => draw(sc, cam, cineFx));
     return;
   }
-  if (screen === 'workshop' || screen === 'missions' || screen === 'suitup') {
+  if (screen === 'workshop' || screen === 'missions' || screen === 'postcards' || screen === 'suitup') {
     if (screen === 'workshop') {
       for (const a of acts) {
         if (a === 'up') { sfx.click(); selectTab(tabIdx - 1); }
@@ -797,8 +859,15 @@ function step(dt: number) {
       bubble.style.top = Math.max(isXbox ? 210 : 110, hp.y / uiZoom) + 'px';
     } else if (screen === 'missions') {
       for (const a of acts) missionMenu.handle(a);
+    } else if (screen === 'postcards') {
+      for (const a of acts) {
+        // the stick or d-pad scrolls the postcards on small screens
+        if (a === 'up' || a === 'down') pcSheet.querySelector('.pcgrid')?.scrollBy({ top: a === 'up' ? -140 : 140, behavior: 'smooth' });
+        else pcMenu.handle(a);
+      }
     }
     ws.update(dt);
+    ws.bakeBlueprint(renderer, dt);
     if (screen === 'workshop') showBtn.classList.toggle('on', ws.showing);
     wsFx.dof = ws.dof; wsFx.focus = ws.focusDist;
     draw(ws.scene, ws.camera);
@@ -859,8 +928,11 @@ function step(dt: number) {
     fx.sunWorld = world.env.sunDir; fx.glare = ep.glare; fx.sunCol.set(ep.sunCol);
     fx.bloom = ep.bloom; fx.bloomT = 1.35;
     if (pilot) { fx.flash = Math.max(fx.flash, pilot.flashReq); pilot.flashReq = 0; }
+    fx.flash = Math.max(fx.flash, world.extras.flashReq * 0.6); world.extras.flashReq = 0;
     fx.flash = Math.max(0, fx.flash - dt * 2.5);
+    if (screen === 'flight') checkPostcards(dt);
     draw(flightScene, flightCam, fx);
+    snapPostcard();
   }
 }
 
@@ -888,6 +960,7 @@ async function boot() {
   await loadProps();
   await loadWorkshopProps();
   ws = new Workshop();
+  ws.setSky(PRESET[skyId]);
   ws.labelFor = (slot) => optionOf(slot, loadout[slot]).name;
   setScale(scale);
   ws.suit.setLoadout(loadout);

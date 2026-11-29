@@ -43,6 +43,31 @@ function windowTex(glass: boolean) {
   return t;
 }
 
+/** Lit-window map for night: the same pane layout as windowTex, some panes glowing warm, the rest dark. */
+function litTex(glass: boolean) {
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#000'; g.fillRect(0, 0, 64, 64);
+  const warm = ['#ffd890', '#ffe7b8', '#fff2d0', '#bfe6ff'];
+  for (let y = 0; y < 64; y += 16) for (let x = 0; x < 64; x += 16) {
+    if (Math.random() > (glass ? 0.4 : 0.5)) continue;
+    g.fillStyle = warm[Math.floor(Math.random() * warm.length)];
+    if (glass) g.fillRect(x + 1, y + 1, 14, 14); else g.fillRect(x + 4, y + 5, 8, 7);
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Night: windows light up (0 = day, 1 = night). */
+export function setWindowGlow(k: number) {
+  for (const [name, m] of matCache) {
+    if (!name.startsWith('win_')) continue;
+    const t = m as THREE.MeshToonMaterial;
+    t.emissive.set(k > 0 ? '#ffffff' : '#000000').multiplyScalar(k * 1.25);
+  }
+}
+
 /** Box-project UVs (metres / 4) so window textures tile at a fixed size on any face. */
 function boxUV(g: THREE.BufferGeometry, cell = 4) {
   const p = g.getAttribute('position') as THREE.BufferAttribute;
@@ -61,7 +86,7 @@ function boxUV(g: THREE.BufferGeometry, cell = 4) {
 
 const props = new Map<string, THREE.Object3D>();
 const matCache = new Map<string, THREE.Material>();
-let winT: THREE.Texture, glassT: THREE.Texture;
+let winT: THREE.Texture, glassT: THREE.Texture, litWinT: THREE.Texture, litGlassT: THREE.Texture;
 
 function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
   const name = (src.name || '').replace('SF_W_', '');
@@ -73,7 +98,7 @@ function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
     m = new THREE.MeshBasicMaterial({ color: c });
   } else if (name.startsWith('win_')) {
     const glass = name === 'win_glass' || name === 'win_sky';
-    m = new THREE.MeshToonMaterial({ color: src.color, map: glass ? glassT : winT, gradientMap: worldToonGrad });
+    m = new THREE.MeshToonMaterial({ color: src.color, map: glass ? glassT : winT, gradientMap: worldToonGrad, emissiveMap: glass ? litGlassT : litWinT, emissive: new THREE.Color(0) });
   } else {
     m = new THREE.MeshToonMaterial({ color: src.color, gradientMap: worldToonGrad, side: name === 'sail' || name.startsWith('leaf') ? THREE.DoubleSide : THREE.FrontSide });
   }
@@ -84,7 +109,7 @@ function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
 
 export async function loadProps() {
   if (props.size) return;
-  winT = windowTex(false); glassT = windowTex(true);
+  winT = windowTex(false); glassT = windowTex(true); litWinT = litTex(false); litGlassT = litTex(true);
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
   for (const child of [...gltf.scene.children]) {
     child.traverse((o) => {

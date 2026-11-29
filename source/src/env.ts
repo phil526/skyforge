@@ -3,12 +3,13 @@ import * as THREE from 'three';
 // Time of day + weather: sky dome with sun disc and glow, sun light with soft-edged shadows that
 // follow the player, fog, and rain streaks.
 
-export type SkyId = 'golden' | 'day' | 'sunset' | 'rain';
+export type SkyId = 'golden' | 'day' | 'sunset' | 'rain' | 'night';
 export const SKIES: { id: SkyId; name: string; icon: string }[] = [
   { id: 'golden', name: 'Golden hour', icon: '🌅' },
   { id: 'day', name: 'Sunny day', icon: '☀️' },
   { id: 'sunset', name: 'Sunset', icon: '🌇' },
   { id: 'rain', name: 'Rain storm', icon: '🌧️' },
+  { id: 'night', name: 'Starry night', icon: '🌙' },
 ];
 
 export interface SkyPreset {
@@ -16,6 +17,8 @@ export interface SkyPreset {
   hemiSky: string; hemiGround: string; hemiI: number; fog: string; fogNear: number; fogFar: number;
   seaDeep: string; seaShallow: string; seaSky: string; glare: number; rain: number; cloud: string; cloudShade: string; sunSize: number;
   bloom: number; cloudCover: number;
+  /** 1 = night: stars, a moon instead of the sun, lit windows */
+  night?: number;
 }
 
 export const PRESET: Record<SkyId, SkyPreset> = {
@@ -39,6 +42,11 @@ export const PRESET: Record<SkyId, SkyPreset> = {
     hemiSky: '#c3ccd8', hemiGround: '#4a5548', hemiI: 1.45, fog: '#8f9aa8', fogNear: 120, fogFar: 900,
     seaDeep: '#22465e', seaShallow: '#4a8c90', seaSky: '#9aa5b3', glare: 0, rain: 1, cloud: '#c8d0da', cloudShade: '#6d7888', sunSize: 0, bloom: 0.55, cloudCover: 1.6,
   },
+  night: {
+    top: '#070d26', mid: '#1b2a57', bot: '#27386a', sunCol: '#bcd2ff', sunI: 0.9, elev: 0.62, azim: 2.3,
+    hemiSky: '#6d82c0', hemiGround: '#1c2438', hemiI: 0.95, fog: '#1b2850', fogNear: 320, fogFar: 1500,
+    seaDeep: '#0b1d3d', seaShallow: '#1d5168', seaSky: '#304a86', glare: 0.15, rain: 0, cloud: '#7686b4', cloudShade: '#34406a', sunSize: 0.7, bloom: 0.85, cloudCover: 0.8, night: 1,
+  },
 };
 
 export class Env {
@@ -58,23 +66,45 @@ export class Env {
     this.skyU = {
       top: { value: new THREE.Color(p.top) }, mid: { value: new THREE.Color(p.mid) }, bot: { value: new THREE.Color(p.bot) },
       sunDir: { value: this.sunDir }, sunCol: { value: new THREE.Color(p.sunCol) }, sunSize: { value: p.sunSize }, time: { value: 0 },
+      night: { value: p.night || 0 }, space: { value: 0 },
     };
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 16), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false, uniforms: this.skyU,
       vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-      fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; uniform float sunSize; varying vec3 vP;
+      fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; uniform float sunSize; uniform float night; uniform float space; uniform float time; varying vec3 vP;
+        float hash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         void main(){
-          vec3 d = normalize(vP); float y = d.y;
+          vec3 d = normalize(vP);
+          // high up the horizon dips below you, like looking down on a round world
+          float y = d.y + space * 0.09;
           vec3 c = y > 0.0 ? mix(mid, top, pow(clamp(y * 1.5, 0.0, 1.0), 0.7)) : mix(mid, bot, clamp(-y * 4.0, 0.0, 1.0));
+          // edge of space: the sky above goes deep navy to black, with a thin glowing band at the horizon
+          vec3 spaceC = mix(vec3(0.05, 0.1, 0.28), vec3(0.0, 0.0, 0.03), clamp(y * 2.2, 0.0, 1.0));
+          c = mix(c, spaceC, space * smoothstep(-0.02, 0.12, y));
+          c += vec3(0.45, 0.75, 1.0) * space * exp(-abs(y) * 45.0) * 0.8;
           float sd = max(dot(d, sunDir), 0.0);
+          float moon = night;
           // warm band around the sun along the horizon
-          c = mix(c, sunCol, pow(sd, 6.0) * 0.45 * sunSize * (1.0 - clamp(y * 2.0, 0.0, 1.0)));
-          c += sunCol * pow(sd, 60.0) * 0.6 * sunSize;
-          // the sun: a hard comic disc with a ring
+          c = mix(c, sunCol, pow(sd, 6.0) * 0.45 * sunSize * (1.0 - clamp(y * 2.0, 0.0, 1.0)) * (1.0 - moon) * (1.0 - space));
+          c += sunCol * pow(sd, 60.0) * 0.6 * sunSize * (1.0 - moon * 0.6);
+          // stars: at night and up at the edge of space
+          float st = max(night, space) * smoothstep(0.0, 0.25, y);
+          if (st > 0.0) {
+            vec3 g = floor(d * 220.0);
+            float h = hash(g);
+            float tw = 0.7 + 0.3 * sin(h * 80.0 + time * (1.0 + h * 3.0));
+            vec3 f = fract(d * 220.0) - 0.5;
+            float dotS = smoothstep(0.22, 0.0, length(f)) * step(0.985, h);
+            c += vec3(1.0, 0.97, 0.9) * dotS * tw * st * 1.4;
+          }
+          // the sun (or the moon at night): a hard comic disc with a ring
           float disc = smoothstep(0.9988 - 0.0008 * sunSize, 0.9993 - 0.0008 * sunSize, sd);
           float ring = smoothstep(0.9965, 0.9970, sd) * (1.0 - smoothstep(0.9974, 0.9979, sd));
-          c = mix(c, vec3(1.0, 0.98, 0.9) * 3.0, disc * step(0.01, sunSize));
-          c += sunCol * ring * 0.5 * step(0.01, sunSize);
+          vec3 discC = mix(vec3(1.0, 0.98, 0.9) * 3.0, vec3(0.92, 0.95, 1.0) * 1.8, moon);
+          // moon craters: a few darker patches across the disc
+          if (moon > 0.0) { vec3 q = (d - sunDir) * 900.0; discC *= 1.0 - 0.18 * smoothstep(0.3, 0.6, sin(q.x * 1.3) * sin(q.y * 1.7 + q.z)); }
+          c = mix(c, discC, disc * step(0.01, sunSize));
+          c += sunCol * ring * 0.5 * step(0.01, sunSize) * (1.0 - moon);
           gl_FragColor = vec4(c, 1.0);
         }`,
     }));
@@ -110,8 +140,14 @@ export class Env {
   }
 
   private rainOff = new THREE.Vector3();
+  /** 0..1 how far into the edge of space the camera is */
+  get space() { return this.skyU.space.value as number; }
   update(dt: number, cam: THREE.Camera, focus: THREE.Vector3, vel?: THREE.Vector3) {
     this.sky.position.copy(cam.position);
+    // climbing past ~500 m the sky turns to the edge of space
+    const sp = Math.max(0, Math.min(1, (cam.position.y - 480) / 380));
+    this.skyU.space.value = sp * sp * (3 - 2 * sp);
+    this.skyU.time.value += dt;
     // shadow box follows the player; snapped to texels so edges don't crawl
     const S = this.shadowSize;
     const texel = (S * 2) / this.sun.shadow.mapSize.x;
