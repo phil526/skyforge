@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import glbB64 from '../assets/models/world_props.glb';
+import glbB64 from '../assets/models/q/world_props.glb';
 
 // World props modelled in Blender (tools/blender/world_props.py): hangar, city towers, bridge,
 // lighthouse, boats, cars, seagull, trees, rocks, wind turbines, cranes, range platform.
@@ -121,6 +122,7 @@ export async function loadProps() {
   if (props.size) return;
   winT = windowTex(false); glassT = windowTex(true); litWinT = litTex(false); litGlassT = litTex(true);
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  dequantize(gltf.scene);
   for (const child of [...gltf.scene.children]) {
     child.traverse((o) => {
       const m = o as THREE.Mesh;

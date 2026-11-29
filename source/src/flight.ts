@@ -546,7 +546,7 @@ export class Pilot {
       // charging: sparks are pulled into the chest core, which glows brighter and brighter
       const k = this.megaT / MEGA_CHARGE;
       this.megaGlow.scale.setScalar((0.1 + k * 0.45) * sc * (1 + Math.sin(this.t * 60) * 0.1));
-      this.suit.mats.glow.color.copy(this.glowBase).multiplyScalar(1 + k * 2.5);
+      this.suit.glowMul = 1 + k * 2.5;
       const col = this.boltMat.color;
       for (let i = 0; i < 5; i++) {
         const r = tmpV.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar((1.6 + Math.random() * 1.2) * sc);
@@ -576,7 +576,7 @@ export class Pilot {
     this.mega.scale.set(w, len, w);
     this.megaGlow.scale.setScalar(0.45 * w + 0.01);
     this.shake = Math.max(this.shake, 0.25 * fade);
-    this.suit.mats.glow.color.copy(this.glowBase).multiplyScalar(1 + 2.5 * fade);
+    this.suit.glowMul = 1 + 2.5 * fade;
     // everything within the beam pops
     const end = from.clone().addScaledVector(fwd, len);
     this.megaFrom.copy(from); this.megaEnd.copy(end);
@@ -597,7 +597,7 @@ export class Pilot {
       this.megaT = -1; this.mega.removeFromParent(); this.megaGlow.removeFromParent();
       this.wfx.beamRings(from, fwd, len, 0, this.t);
       this.wfx.afterglow(this.megaFrom, this.megaEnd);
-      this.suit.mats.glow.color.copy(this.glowBase); this.glowPushed = false;
+      this.suit.glowMul = 1; this.glowPushed = false;
     }
   }
 
@@ -797,6 +797,7 @@ export class Pilot {
     // coming in to land the thrusters flare to slow the drop
     const flare = nearGround ? Math.max(0.55, 1 - this.altitude / (5 * sc)) * 0.9 : 0;
     this.suit.setFlames(this.landed ? 0 : Math.max(0.25, thrust, this.tilt * 0.5, flare), this.boosting, this.t, dt);
+    this.suit.setGimbal(this.landed ? 0 : s.ly, this.landed ? 0 : -s.lx);
     // blaster recoil: each gun jolts back along the arm when it fires
     for (let i = 0; i < 2; i++) {
       this.recoil[i] = Math.max(0, this.recoil[i] - dt * 9);
@@ -1236,7 +1237,7 @@ export class Pilot {
     for (const s of this.shots) s.obj.removeFromParent();
     for (const b of this.beams) b.m.removeFromParent();
     this.mega?.removeFromParent(); this.megaGlow?.removeFromParent(); this.volley.length = 0;
-    if (this.glowPushed) this.suit.mats.glow.color.copy(this.glowBase);
+    if (this.glowPushed) this.suit.glowMul = 1;
     this.wfx.dispose();
     for (const r of this.ribbons) r.mesh.removeFromParent();
     for (const b of this.blasters) b.removeFromParent();
