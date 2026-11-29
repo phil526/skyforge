@@ -34,6 +34,9 @@ COL = {
     'win_sky': '#9fc8ec', 'win_glass': '#7fb3e6', 'win_lemon': '#fbe9b7', 'win_dark': '#3b4a66',
     'car_paint': '#e23a3a', 'tyre': '#22242a', 'sail': '#fbfbf7', 'hull_blue': '#2456c8', 'hull_yellow': '#ffd23f',
     'beak': '#ffa21f', 'gull': '#f6f7fa', 'gullwing': '#9aa4b4', 'deck_wood': '#b98a55', 'pine': '#2b7d46',
+    'cont_red': '#c8463a', 'cont_blue': '#2f6fb8', 'cont_green': '#3f9a5a', 'cont_orange': '#e8832a', 'cont_teal': '#2aa6a0',
+    'deck_grey': '#5d6470', 'grass': '#5cae4a', 'isle_rock': '#9a8a7c', 'isle_dark': '#6f645c', 'rope': '#c9a56a',
+    'plank': '#9b6b3e', 'arch_rock': '#c98a5e', 'jet_white': '#f6f7fa', 'jet_tail': '#d8282e',
 }
 
 
@@ -594,9 +597,135 @@ def range_platform():
     return finish('range_platform', p)
 
 
+# ======================================================================= v12: traffic and landmarks
+def cargo_ship():
+    """Container ship, ~96 m: hull, stacks of boxes, bridge block at the stern."""
+    p = [hull('cs_hull', 96, 18, 8, 'hull_blue', bow=0.22, stern=0.9)]
+    p.append(box('cs_belt', (18.1, 84, 1.0), (0, 4, 6.6), 'red'))
+    p.append(box('cs_deck', (16.6, 88, 0.4), (0, 3, 8.1), 'deck_grey'))
+    cols = ['cont_red', 'cont_blue', 'cont_green', 'cont_orange', 'cont_teal']
+    rnd = random.Random(5)
+    for row in range(9):
+        y = -30 + row * 7.6
+        for col in range(5):
+            x = -6.4 + col * 3.2
+            n = 1 + rnd.randint(0, 2) if row not in (0, 8) else 1
+            for k in range(n):
+                p.append(box(f'cs_c{row}_{col}_{k}', (3.0, 7.2, 2.7), (x, y, 9.7 + k * 2.75), cols[rnd.randint(0, 4)], bevel=0))
+    p.append(box('cs_bridge', (15, 8, 12), (0, 39, 14), 'win_white'))
+    p.append(box('cs_bridge_top', (17, 3, 2.4), (0, 36.5, 21), 'win_glass'))
+    p.append(cyl('cs_funnel', 1.6, 1.4, 6, (0, 42, 23), M('orange'), verts=10, smooth=False))
+    p.append(cyl('cs_mast', 0.2, 0.15, 10, (0, -40, 13), M('grey'), verts=6))
+    return finish('cargo_ship', p)
+
+
+def carrier():
+    """Flat-top ship with a landing deck (deck top at z = 14), island tower on the right."""
+    L, W = 150, 22
+    p = [hull('ca_hull', L, W, 11, 'deck_grey', bow=0.2, stern=0.92)]
+    p.append(box('ca_flight', (32, 140, 1.2), (2, 2, 13.4), 'asphalt'))
+    p.append(box('ca_flightside', (31, 138, 2.6), (2, 2, 11.6), 'deck_grey'))
+    # deck markings: centre line, landing pad squares, edge lines
+    p.append(box('ca_centre', (0.6, 120, 0.06), (2, 4, 14.03), 'white'))
+    for i, y in enumerate((-40, 0, 40)):
+        p.append(box(f'ca_pad{i}', (12, 12, 0.05), (2, y, 14.03), 'yellow'))
+        p.append(box(f'ca_padin{i}', (10, 10, 0.06), (2, y, 14.04), 'asphalt'))
+    for sx in (-1, 1):
+        p.append(box(f'ca_edge{sx}', (0.5, 136, 0.06), (2 + sx * 15, 2, 14.03), 'white'))
+    p.append(box('ca_island', (6, 22, 10), (16, 18, 19), 'deck_grey'))
+    p.append(box('ca_islandwin', (6.2, 18, 1.8), (16, 18, 21.5), 'win_glass'))
+    p.append(box('ca_islandtop', (5, 10, 5), (16, 16, 26.5), 'deck_grey'))
+    p.append(cyl('ca_radar', 0.25, 0.2, 7, (16, 14, 32), M('grey'), verts=6))
+    p.append(box('ca_radarbar', (6, 0.4, 0.4), (16, 14, 35), 'grey'))
+    p.append(box('ca_light', (0.6, 0.6, 0.6), (16, 14, 35.8), 'redlight'))
+    return finish('carrier', p)
+
+
+def airliner():
+    """Passenger jet ~38 m long, nose at -Y (game +Z), wheels up."""
+    p = [cyl('al_body', 2.0, 2.0, 30, (0, 0, 0), M('jet_white'), verts=14, rot=(PI / 2, 0, 0))]
+    p.append(ell('al_nose', (2.0, 5.0, 2.0), (0, -15, 0), M('jet_white'), segs=14, rings=8))
+    p.append(cyl('al_tailcone', 2.0, 0.5, 8, (0, 19, 0.6), M('jet_white'), verts=14, rot=(-PI / 2, 0, 0)))
+    p.append(box('al_stripe', (4.06, 30, 0.5), (0, 0, 0.2), 'navy'))
+    p.append(box('al_winds', (3.0, 1.2, 0.6), (0, -16.8, 0.9), 'win_dark', rot=(0.6, 0, 0)))
+    for sx in (-1, 1):
+        p.append(poly_mesh(f'al_wing{sx}', [(sx * 1.8, -4, -0.6), (sx * 18, 4, 0.4), (sx * 18, 6.5, 0.4), (sx * 1.8, 5.5, -0.6)], [(0, 1, 2, 3)], 'jet_white', thick=0.5))
+        p.append(cyl(f'al_eng{sx}', 1.1, 1.0, 4.4, (sx * 7.5, -1.5, -1.8), M('grey'), verts=12, rot=(PI / 2, 0, 0)))
+        p.append(poly_mesh(f'al_tailw{sx}', [(sx * 0.6, 17, 1.0), (sx * 7, 21.5, 1.4), (sx * 7, 23, 1.4), (sx * 0.6, 22.5, 1.0)], [(0, 1, 2, 3)], 'jet_white', thick=0.3))
+    p.append(poly_mesh('al_fin', [(0, 15, 1.6), (0, 21.5, 9), (0, 24, 9), (0, 23, 1.6)], [(0, 1, 2, 3)], 'jet_tail', thick=0.4))
+    p.append(box('al_beacon', (0.4, 0.4, 0.4), (0, 23, 9.3), 'redlight'))
+    return finish('airliner', p)
+
+
+def _rough(ob, amt, seed, keep_top=None):
+    """Push vertices in and out a little so rock shapes look chipped."""
+    r = random.Random(seed)
+    for v in ob.data.vertices:
+        if keep_top is not None and v.co.z > keep_top:
+            continue
+        k = 1 + (r.random() - 0.5) * amt
+        v.co.x *= k; v.co.y *= k
+        v.co.z += (r.random() - 0.5) * amt * 3
+    return ob
+
+
+def sky_island():
+    """Floating island: grassy top (z 0) on an upside-down rocky cone ~55 m deep. Radius ~34 m."""
+    p = []
+    top = cyl('si_top', 34, 33, 3, (0, 0, -1.5), M('grass'), verts=18, smooth=False)
+    p.append(_rough(top, 0.08, 3, keep_top=-0.1))
+    rock = cyl('si_rock', 33, 7, 30, (0, 0, -18), M('isle_rock'), verts=18, smooth=False)
+    p.append(_rough(rock, 0.22, 4))
+    rock2 = cyl('si_rock2', 7, 1.2, 26, (0, 0, -46), M('isle_dark'), verts=10, smooth=False)
+    p.append(_rough(rock2, 0.3, 5))
+    for i, (x, y, s) in enumerate(((22, 10, 9), (-18, -16, 7), (-6, 22, 8))):
+        b = ell(f'si_boulder{i}', (s, s * 0.8, s * 0.6), (x, y, -1), M('isle_rock'), segs=8, rings=5, flat=True)
+        p.append(b)
+    # the stream channel the waterfall pours from (the water itself is animated in the game)
+    p.append(box('si_lip', (6, 4, 1), (0, 33, -0.8), 'isle_dark'))
+    return finish('sky_island', p)
+
+
+def rock_arch():
+    """Giant sea arch: two legs and a span, ~70 m wide, ~48 m tall."""
+    p = []
+    pts = []
+    for i in range(13):
+        a = PI * i / 12
+        pts.append((math.cos(a) * 26, 0, math.sin(a) * 30 + 8))
+    span = curve_tube('ra_span', pts, 9, 'arch_rock')
+    p.append(_rough(span, 0.12, 8))
+    for sx in (-1, 1):
+        leg = cyl(f'ra_leg{sx}', 12, 10, 22, (sx * 26, 0, 5), M('arch_rock'), verts=9, smooth=False)
+        p.append(_rough(leg, 0.15, 9 + sx))
+    cap = ell('ra_grass', (16, 9, 3), (0, 0, 46), M('grass'), segs=10, rings=5, flat=True)
+    p.append(cap)
+    return finish('rock_arch', p)
+
+
+def rope_bridge():
+    """Rope bridge 40 m long along Y, sagging 3 m in the middle; deck at z = 0 at the ends."""
+    p = []
+    L, n = 40, 30
+    def sag(t):
+        return -3.0 * math.sin(PI * t)
+    for i in range(n):
+        t = (i + 0.5) / n
+        y = -L / 2 + t * L
+        p.append(box(f'rb_pl{i}', (3.0, L / n * 0.8, 0.18), (0, y, sag(t)), 'plank'))
+    for sx in (-1, 1):
+        for h, nm in ((0.15, 'lo'), (1.2, 'hi')):
+            pts = [(sx * 1.6, -L / 2 + L * k / 16, sag(k / 16) + h) for k in range(17)]
+            p.append(curve_tube(f'rb_rope{nm}{sx}', pts, 0.07, 'rope'))
+        for e in (-1, 1):
+            p.append(cyl(f'rb_post{sx}{e}', 0.25, 0.25, 3, (sx * 1.7, e * L / 2, 0.8), M('trunk'), verts=6))
+    return finish('rope_bridge', p)
+
+
 for fn in (hangar, tower_glass_tall, tower_stepped, tower_round, tower_twist, tower_mid_a, tower_mid_b,
            tower_low_a, tower_low_b, bridge, lighthouse, boat_fish, boat_ferry, boat_sail, boat_speed,
-           car, van, gull, palm, round_tree, pine, rock, turbine, crane, range_platform):
+           car, van, gull, palm, round_tree, pine, rock, turbine, crane, range_platform,
+           cargo_ship, carrier, airliner, sky_island, rock_arch, rope_bridge):
     fn()
     print('built', fn.__name__)
 
@@ -617,4 +746,6 @@ for o in OUT:
     x += max(o.dimensions.x, 10) + 8
 save_blend(os.path.join(BLEND_DIR, 'world_props.blend'))
 tris = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in OUT)
+for o in OUT[-6:]:
+    print(o.name, sum(len(p.vertices) - 2 for p in o.data.polygons))
 print('exported', path, len(OUT), 'props', tris, 'tris', os.path.getsize(path) // 1024, 'KB')

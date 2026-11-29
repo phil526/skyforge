@@ -58,7 +58,9 @@ export class Life {
     route('boat_ferry', 20, -10, 225, 215, 7, 30, 5.2);
     route('boat_sail', -150, 450, 85, 60, 5, 9);
     route('boat_sail', 110, 330, 55, 40, 4, 9, 2);
-    route('boat_speed', 520, 160, 80, 55, 19, 7);
+    route('boat_speed', 470, 230, 70, 45, 19, 7);
+    route('cargo_ship', -120, 600, 380, 90, 6, 96, 1);
+    route('boat_sail', 560, -620, 60, 45, 5, 9, 4);
     route('boat_speed', -300, -40, 70, 90, 16, 7, 3);
     route('boat_fish', 640, -260, 60, 80, 4, 11);
 
@@ -82,7 +84,7 @@ export class Life {
 
     // ---- wind turbines on the hills
     const spots: THREE.Vector3[] = [];
-    const want: [number, number, number][] = [[-330, 330, 4], [330, 380, 2], [650, 60, 1], [-620, 80, 1]];
+    const want: [number, number, number][] = [[-330, 330, 4], [330, 380, 2], [-620, 80, 1]];
     for (const [cx, cz, n] of want) {
       const cands: THREE.Vector3[] = [];
       for (let i = 0; i < 300; i++) {
@@ -113,16 +115,20 @@ export class Life {
     // ---- lighthouse beam
     this.beam = new THREE.Group();
     const bg = new THREE.ConeGeometry(7, 70, 16, 1, true); bg.translate(0, -35, 0); bg.rotateZ(Math.PI / 2);
-    const bm = new THREE.ShaderMaterial({
+    const bm = this.beamMat = new THREE.ShaderMaterial({
+      uniforms: { k: { value: 1 } },
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
       vertexShader: 'varying float vX; void main(){ vX = position.x / 70.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'varying float vX; void main(){ gl_FragColor = vec4(vec3(1.0, 0.95, 0.6) * 0.22 * (1.0 - vX), 1.0); }',
+      fragmentShader: 'uniform float k; varying float vX; void main(){ gl_FragColor = vec4(vec3(1.0, 0.95, 0.6) * 0.22 * k * (1.0 - vX), 1.0); }',
     });
     for (const s of [1, -1]) { const b = new THREE.Mesh(bg, bm); b.rotation.y = s > 0 ? 0 : Math.PI; this.beam.add(b); }
     this.beam.position.copy(lighthouseTop).add(new THREE.Vector3(0, -5.6, 0));
     group.add(this.beam);
   }
   turbineSpots: THREE.Vector3[] = [];
+  private beamMat!: THREE.ShaderMaterial;
+  /** night: the lighthouse beam shines brighter */
+  setNight(k: number) { this.beamMat.uniforms.k.value = 1 + k * 2.2; }
   /** Called when a flock scatters (for squawks). */
   onScatter: ((p: THREE.Vector3) => void) | null = null;
   /** Where world sounds come from: flock centres and boats (with velocity, for Doppler). */

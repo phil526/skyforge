@@ -198,6 +198,7 @@ export class Pilot {
   private beeps: { t: number; n: number }[] = [];
   private megaEnd = new THREE.Vector3(); private megaFrom = new THREE.Vector3();
   private boomSfxCd = 0;
+  private rockT = 0;
   // ---- walking on the ground
   private walkV = 0; private walkPh = 0; private liftT = 0; private braked = false;
   private gaitAmp = 0; private gaitRun = 0; private hop = 0; private rootDrop = 0;
@@ -761,7 +762,7 @@ export class Pilot {
       for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; this.dust.emit(new THREE.Vector3(this.pos.x + Math.cos(a) * 0.6, gy + 0.2, this.pos.z + Math.sin(a) * 0.6), new THREE.Vector3(Math.cos(a) * sp, 1 + (this.landHard ? 1.5 : 0), Math.sin(a) * sp), this.landHard ? 1 : 0.7, new THREE.Color('#d8c9a0'), this.landHard ? 1.9 : 1.4, 2.5, -0.5); }
       this.airT = 0;
     }
-    if (this.pos.y > 700) this.pos.y = 700;
+    if (this.pos.y > 950) this.pos.y = 950;
     const r = Math.hypot(this.pos.x, this.pos.z);
     if (r > 860) {
       const back = Math.atan2(-this.pos.x, -this.pos.z);
@@ -961,6 +962,16 @@ export class Pilot {
     dm.opacity = gk * 0.75; dm.color.copy(this.glowLight.color);
     this.glowDisc.position.set(this.pos.x, floor + (overSea ? 0.5 : 0.12), this.pos.z);
     this.glowDisc.scale.setScalar(0.7 + (1 - gk) * 0.6);
+    // the thruster wash bends the trees underneath
+    this.world.setWash(this.pos, Math.max(0, 1 - alt / (16 * sc)) * Math.max(on, this.landed ? 0 : 0.4));
+    // skimming the shore fast throws spray off the rocks
+    this.rockT -= dt;
+    if (!this.landed && alt < 7 * sc && this.speed > 20 && this.rockT <= 0 && g > -4 && g < 1.2) {
+      this.rockT = 0.12;
+      const side = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar((Math.random() - 0.5) * 8);
+      tmpV.set(this.pos.x, 0.6, this.pos.z).add(side);
+      for (let i = 0; i < 10; i++) this.dust.emit(tmpV, new THREE.Vector3((Math.random() - 0.5) * 9, 8 + Math.random() * 9, (Math.random() - 0.5) * 9), 0.9, new THREE.Color('#f4fdff'), 0.9 + Math.random() * 0.8, 1.2, 14);
+    }
     // take-off dust over land, rings of spray over the sea
     if (alt < 9 * sc && on > 0.15) {
       const k = 1 - alt / (9 * sc);
