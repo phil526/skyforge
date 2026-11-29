@@ -4,12 +4,13 @@ import { Pilot, Target } from './flight';
 import { sfx } from './audio';
 import { prop } from './props';
 
-export type MissionId = 'free' | 'race' | 'rescue' | 'range';
+export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver';
 
 export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: string; medals?: [number, number, number] }[] = [
   { id: 'race', name: 'Sky Ring Race', blurb: 'Fly through 12 rings around the islands as fast as you can.', icon: '◎', medals: [50, 70, 100] },
   { id: 'rescue', name: 'Rescue Run', blurb: 'Five people need help. Pick them up and fly them to the Rocket pad.', icon: '✚', medals: [150, 220, 320] },
   { id: 'range', name: 'Target Range', blurb: 'Pop 20 balloons and training drones. No weapon? Fly into them!', icon: '◉', medals: [60, 90, 130] },
+  { id: 'deliver', name: 'Rooftop Delivery', blurb: 'Grab pizzas and parcels at the plaza and drop them on five rooftops.', icon: '📦', medals: [100, 150, 220] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
 
@@ -79,6 +80,30 @@ function makePerson(shirt: string) {
   return g;
 }
 
+function makeParcel(pizza: boolean) {
+  const g = new THREE.Group();
+  if (pizza) {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.3, 1.6), toon('#f2e2c0')); g.add(box);
+    const lid = new THREE.Mesh(new THREE.CircleGeometry(0.5, 14).rotateX(-Math.PI / 2), toon('#cc1a1a')); lid.position.y = 0.16; g.add(lid);
+  } else {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 1.1), toon('#b8844a')); g.add(box);
+    const tape = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.94, 0.25), toon('#ff8514')); g.add(tape);
+  }
+  return g;
+}
+
+function makePad(col: string) {
+  const g = new THREE.Group();
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.35, 6, 32).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9 }));
+  ring.position.y = 0.3; g.add(ring);
+  const x = new THREE.Mesh(new THREE.CircleGeometry(3.6, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.25, depthWrite: false }));
+  x.position.y = 0.25; g.add(x);
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 120, 10, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  beam.position.y = 60; g.add(beam);
+  g.userData.beam = beam;
+  return g;
+}
+
 function makeRing(r: number) {
   const g = new THREE.Group();
   const seg = 16;
@@ -109,6 +134,13 @@ export class Mission {
   private people: { obj: THREE.Group; state: 'wait' | 'carried' | 'safe'; pos: THREE.Vector3; beacon: THREE.Mesh; pick: number; heard?: boolean }[] = [];
   private carried: typeof this.people = [];
   targets: Target[] = [];
+  private drops: { pos: THREE.Vector3; pad: THREE.Group; done: boolean; pizza: boolean }[] = [];
+  private bag: THREE.Group[] = [];
+  private depot = new THREE.Vector3();
+  private depotPad: THREE.Group | null = null;
+  private loadT = 0;
+  /** called once each time a parcel lands (for XP) */
+  onDeliver: (() => void) | null = null;
   private t = 0;
   private respawn: number[] = [];
   private pickT = 0;
@@ -130,6 +162,7 @@ export class Mission {
     if (id === 'race') this.buildRace();
     if (id === 'rescue') this.buildRescue();
     if (id === 'range' || id === 'free') this.buildTargets();
+    if (id === 'deliver') this.buildDeliver();
     pilot.targets = this.targets;
     pilot.onPop = () => {
       if (this.id !== 'range') return;
@@ -201,6 +234,25 @@ export class Mission {
     this.group.add(padB);
   }
 
+  private buildDeliver() {
+    const w = this.world;
+    this.depot.copy(w.plaza).setY(Math.max(w.plaza.y, terrainHeight(w.plaza.x, w.plaza.z)) + 0.2);
+    this.depotPad = makePad('#40f2ff'); this.depotPad.position.copy(this.depot); this.group.add(this.depotPad);
+    // five rooftops spread around the city: pick far-apart roofs from the tall ones
+    const roofs = w.rooftops.slice(0, 40);
+    const pick: THREE.Vector3[] = [];
+    for (const r of roofs) {
+      if (pick.length >= 5) break;
+      if (r.distanceTo(this.depot) < 50) continue;
+      if (pick.every((q) => Math.hypot(q.x - r.x, q.z - r.z) > 70)) pick.push(r.clone());
+    }
+    for (const r of w.rooftops) { if (pick.length >= 5) break; if (!pick.some((q) => q.distanceTo(r) < 30)) pick.push(r.clone()); }
+    pick.forEach((r, i) => {
+      const pad = makePad('#ffd23a'); pad.position.copy(r); this.group.add(pad);
+      this.drops.push({ pos: r, pad, done: false, pizza: i % 2 === 0 });
+    });
+  }
+
   private buildTargets() {
     const C = RANGE_CENTRE;
     const cols = ['#cc1a1a', '#3a7bd5', '#2e8a3a', '#ff8514', '#8a3ac0', '#e0a020'];
@@ -227,10 +279,11 @@ export class Mission {
     for (const t of this.targets) t.update?.(0, 0);
   }
 
-  get total() { return this.id === 'race' ? this.rings.length : this.id === 'rescue' ? this.people.length : this.targets.length; }
+  get total() { return this.id === 'race' ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
   get count() {
     if (this.id === 'race') return this.ringIdx;
     if (this.id === 'rescue') return this.people.filter((p) => p.state === 'safe').length;
+    if (this.id === 'deliver') return this.drops.filter((d) => d.done).length;
     return this.targets.filter((t) => !t.alive).length;
   }
 
@@ -239,6 +292,7 @@ export class Mission {
   get progress01() {
     if (this.id === 'free') return 0.65;
     if (this.id === 'rescue') return Math.min(1, (this.count + this.carried.length * 0.5) / Math.max(1, this.total));
+    if (this.id === 'deliver') return Math.min(1, (this.count + this.bag.length * 0.3) / Math.max(1, this.total));
     return Math.min(1, this.count / Math.max(1, this.total));
   }
 
@@ -320,6 +374,56 @@ export class Mission {
         target = best || pad;
         hint = this.carried.length ? 'Pick up someone else, or drop off at the pad' : 'Fly to the red beacon';
       }
+    } else if (this.id === 'deliver') {
+      const cap = Math.min(p.params.carry + 1, 5);
+      const left = this.drops.filter((d) => !d.done);
+      const need = left.length - this.bag.length;
+      const atDepot = p.pos.distanceTo(this.depot) < 14 * p.scale + 4;
+      for (const d of this.drops) {
+        (d.pad.userData.beam as THREE.Mesh).visible = !d.done;
+        d.pad.rotation.y += dt * 0.8;
+      }
+      this.depotPad!.rotation.y -= dt * 0.8;
+      (this.depotPad!.userData.beam as THREE.Mesh).visible = need > 0 && this.bag.length < cap;
+      p.speedCap = (atDepot && need > 0 && this.bag.length < cap) ? 15 : Infinity;
+      // load parcels at the plaza
+      if (atDepot && need > 0 && this.bag.length < cap && p.speed < 22) {
+        this.loadT += dt;
+        if (this.loadT > 0.35) {
+          this.loadT = 0;
+          const pizza = this.drops.filter((d) => !d.done)[this.bag.length]?.pizza ?? true;
+          const o = makeParcel(pizza); o.position.copy(p.pos); this.group.add(o); this.bag.push(o);
+          sfx.rescue();
+          if (this.bag.length >= Math.min(cap, need)) this.say(this.bag.length > 1 ? `${this.bag.length} parcels loaded! Fly to a yellow roof` : 'Parcel loaded! Fly to a yellow roof', 2.5);
+        }
+      } else this.loadT = 0;
+      // the bag hangs under the suit
+      this.bag.forEach((o, i) => {
+        const want = p.pos.clone().add(new THREE.Vector3(0, -1.6 - i * 0.7, 0)).addScaledVector(p.forward(), -0.4);
+        o.position.lerp(want, 1 - Math.exp(-dt * 12)); o.rotation.y = p.yaw + i * 0.4;
+      });
+      // drop on a roof: fly over it low and it lands
+      if (this.bag.length) for (const d of this.drops) {
+        if (d.done) continue;
+        const dx = p.pos.x - d.pos.x, dz = p.pos.z - d.pos.z, dy = p.pos.y - d.pos.y;
+        if (Math.hypot(dx, dz) < 9 * p.scale + 3 && dy > -2 && dy < 22) {
+          d.done = true;
+          const o = this.bag.shift()!;
+          o.position.copy(d.pos).add(new THREE.Vector3(0, 0.6, 0));
+          sfx.win(); sfx.cheer(false);
+          p.waves.spawn(d.pos.clone().add(new THREE.Vector3(0, 1, 0)), new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), '#ffd23a', 10, 0.6);
+          p.word(d.pizza ? 'PIZZA!' : 'DELIVERED!', d.pos.clone().add(new THREE.Vector3(0, 5, 0)), { size: 48, fill: '#ffd23a' }, true);
+          this.onDeliver?.();
+          if (this.drops.every((x) => x.done)) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
+          else this.say(this.bag.length ? `${this.bag.length} more in your bag` : 'Back to the plaza for more!', 2.2);
+          break;
+        }
+      }
+      if (this.bag.length) {
+        let best: THREE.Vector3 | null = null, bd = 1e9;
+        for (const d of this.drops) if (!d.done) { const dd = d.pos.distanceTo(p.pos); if (dd < bd) { bd = dd; best = d.pos; } }
+        target = best; hint = 'Fly low over a yellow roof to drop it';
+      } else if (!this.done) { target = this.depot; hint = 'Fly to the blue pad in the plaza to load up'; }
     } else {
       // range / free flight
       let best: THREE.Vector3 | null = null, bd = 1e9;
@@ -352,8 +456,11 @@ export class Mission {
     if (this.id === 'race') progress = `RING ${Math.min(this.ringIdx + 1, this.total)}/${this.total}`;
     else if (this.id === 'rescue') progress = `SAVED ${this.count}/${this.total}`;
     else if (this.id === 'range') progress = `TARGETS ${this.count}/${this.total}`;
+    else if (this.id === 'deliver') progress = `DELIVERED ${this.count}/${this.total}`;
     else progress = 'FREE FLIGHT';
-    this.lastStatus = { title, progress, time: this.time, hint: this.msgT > 0 ? this.message : hint, target, done: this.done, carried: this.carried.length, capacity: p.params.carry };
+    const carried = this.id === 'deliver' ? this.bag.length : this.carried.length;
+    const capacity = this.id === 'deliver' ? Math.min(p.params.carry + 1, 5) : p.params.carry;
+    this.lastStatus = { title, progress, time: this.time, hint: this.msgT > 0 ? this.message : hint, target, done: this.done, carried, capacity };
     return this.lastStatus;
   }
 
@@ -362,6 +469,7 @@ export class Mission {
     const out: { p: THREE.Vector3; c: string }[] = [];
     if (this.id === 'race') this.rings.forEach((r, i) => { if (i >= this.ringIdx) out.push({ p: r.position, c: i === this.ringIdx ? '#ffd23a' : '#b07a2a' }); });
     if (this.id === 'rescue') { this.people.forEach((ps) => ps.state === 'wait' && out.push({ p: ps.pos, c: '#ff5a3a' })); out.push({ p: this.world.basePad, c: '#40f2ff' }); }
+    if (this.id === 'deliver') { this.drops.forEach((d) => !d.done && out.push({ p: d.pos, c: '#ffd23a' })); out.push({ p: this.depot, c: '#40f2ff' }); }
     if (this.id === 'range' || this.id === 'free') out.push({ p: RANGE_CENTRE, c: '#ff8514' });
     return out;
   }

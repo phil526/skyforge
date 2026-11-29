@@ -118,7 +118,7 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 .overlay { position: fixed; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; background: rgba(10,12,18,.62); padding: 12px; }
 .sheet { width: min(860px, 100%); max-height: 100%; overflow: auto; padding: 14px 16px; }
 .sheet h2 { margin: 0 0 10px; font-family: var(--comic); font-weight: 400; font-size: 34px; letter-spacing: .05em; color: var(--red); -webkit-text-stroke: 1px var(--ink); }
-.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
 .card { text-align: left; padding: 10px; border: 3px solid var(--ink); border-radius: 10px; box-shadow: 3px 3px 0 var(--ink); background: var(--white); color: var(--ink); display: flex; flex-direction: column; gap: 4px; }
 .card .ic { font-size: 30px; line-height: 1; color: var(--red); }
 .card .n { font-family: var(--comic); font-size: 22px; letter-spacing: .04em; line-height: 1; }
@@ -270,7 +270,7 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
   .opt.mark .n { font-size: 19px; }
   body.has-pad #ws .hints { top: calc(216px + var(--safe-t)); }
   #bubble { font-size: 12px; max-width: 190px; padding: 5px 9px; }
-  .cards { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .cards { grid-template-columns: repeat(5, 1fr); gap: 6px; }
   .card { padding: 6px; }
   .card .ic { font-size: 22px; } .card .n { font-size: 17px; } .card .d { font-size: 10.5px; }
   .sheet { padding: 8px 10px; } .sheet h2 { font-size: 24px; margin-bottom: 6px; }
@@ -288,7 +288,67 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
   #gauge.touchmode .spd { font-size: 22px; }
 }
 @media (max-width: 760px) { .cards { grid-template-columns: repeat(2, 1fr); } .skies { grid-template-columns: repeat(3, 1fr); } .pcgrid { grid-template-columns: repeat(3, 1fr); } }
-@media (max-height: 500px) and (min-width: 600px) { .cards { grid-template-columns: repeat(4, 1fr); } }
+@media (max-height: 500px) and (min-width: 600px) { .cards { grid-template-columns: repeat(5, 1fr); } .skies { grid-template-columns: repeat(5, 1fr); } }
+
+/* Version 16: pilot level, stars, stunts, challenge board, photo mode */
+#painter .plk.lock { opacity: .55; background: #e4e1da; }
+#painter .plk small { font-family: system-ui, sans-serif; font-size: 9px; font-weight: 900; margin-left: 4px; }
+#painter .plk[style*="--tc"]::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--tc); border: 1.5px solid var(--ink); margin-right: 4px; vertical-align: 0; }
+.xpbar { height: 8px; border: 2px solid var(--ink); border-radius: 6px; background: #e4e1da; overflow: hidden; margin: 3px 0; }
+.xpbar i { display: block; height: 100%; background: linear-gradient(90deg, var(--orange), var(--yellow)); }
+.xpbar.big { height: 14px; }
+#stats .pilot { font-size: 11px; font-weight: 900; color: var(--ink2); margin-bottom: 6px; padding-bottom: 6px; border-bottom: 2px dashed #c9c2ae; }
+#stats .pilot b { font-family: var(--comic); font-weight: 400; font-size: 17px; color: var(--red); letter-spacing: .04em; margin-right: 3px; }
+#funbar { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-family: var(--comic); font-size: 16px; letter-spacing: .04em; color: var(--ink); }
+#funbar::after { content: ''; order: 4; flex: 1; }
+#funbar .s { color: var(--ink); } #funbar .l { color: var(--red); order: 2; }
+#funbar i { order: 3; display: block; height: 6px; min-width: 2px; max-width: 60px; border-radius: 4px; background: var(--orange); box-shadow: 0 0 0 1.5px var(--ink); }
+#stunt { position: absolute; left: 50%; top: 30%; transform: translate(-50%, 0) scale(.6) rotate(-4deg); opacity: 0; text-align: center; font-family: var(--comic); letter-spacing: .05em; transition: opacity .2s, transform .28s cubic-bezier(.2,1.6,.4,1); white-space: nowrap; }
+#stunt.on { opacity: 1; transform: translate(-50%, 0) scale(1) rotate(-4deg); }
+#stunt .sn { font-size: 34px; color: var(--white); -webkit-text-stroke: 1.5px var(--ink); text-shadow: 3px 3px 0 var(--ink); }
+#stunt .sm { font-size: 26px; color: var(--yellow); -webkit-text-stroke: 1px var(--ink); text-shadow: 2px 2px 0 var(--ink); }
+#stunt .st { font-size: 15px; color: var(--cyan); -webkit-text-stroke: .8px var(--ink); text-shadow: 2px 2px 0 var(--ink); }
+.xpline { margin-top: 8px; text-align: center; font-weight: 900; font-size: 13px; color: var(--ink2); }
+.pilotcard { display: flex; gap: 14px; align-items: center; background: var(--ink); color: var(--white); border-radius: 10px; padding: 8px 12px; }
+.pilotcard .lvbig { font-family: var(--comic); font-size: 16px; color: var(--yellow); text-align: center; line-height: .9; }
+.pilotcard .lvbig b { display: block; font-weight: 400; font-size: 46px; }
+.pilotcard .pl { flex: 1; min-width: 0; }
+.pilotcard .pt { font-family: var(--comic); font-size: 26px; letter-spacing: .04em; color: var(--white); }
+.pilotcard .ps { font-size: 12px; font-weight: 800; opacity: .85; }
+.pilotcard .pstat { font-size: 12px; font-weight: 800; text-align: right; }
+.pilotcard .pstat b { font-family: var(--comic); font-weight: 400; font-size: 20px; color: var(--yellow); }
+.chgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
+.chs { position: relative; border: 3px dashed #b9b2a0; border-radius: 12px; padding: 6px; text-align: center; background: #efeadd; color: #8a826d; }
+.chs .ci { font-size: 28px; line-height: 1.1; font-family: var(--comic); }
+.chs .cn { font-family: var(--comic); font-size: 15px; letter-spacing: .03em; line-height: 1; }
+.chs .cb { font-size: 10.5px; font-weight: 800; margin-top: 2px; }
+.chs.got { border: 3px solid var(--ink); background: var(--white); color: var(--ink); box-shadow: 3px 3px 0 var(--ink); transform: rotate(-1.5deg); }
+.chs.got:nth-child(even) { transform: rotate(1.5deg); }
+.chs .cm { position: absolute; top: -9px; right: -7px; width: 24px; height: 24px; border-radius: 50%; background: var(--yellow); border: 2px solid var(--ink); font-size: 14px; line-height: 20px; }
+.medals { display: flex; flex-wrap: wrap; gap: 8px; }
+.mdl { font-family: var(--comic); font-size: 16px; letter-spacing: .03em; padding: 4px 10px; border: 2px solid var(--ink); border-radius: 8px; background: var(--white); }
+.mdl small { font-family: system-ui, sans-serif; font-weight: 900; font-size: 11px; margin-left: 6px; color: var(--ink2); }
+.medal.none { background: #e4e1da; border-style: dashed; }
+.album { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; }
+.album .ph { flex: 0 0 auto; width: 176px; padding: 4px; border: 3px solid var(--ink); border-radius: 6px; background: var(--white); box-shadow: 3px 3px 0 var(--ink); }
+.album .ph img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 3px; }
+#photo { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px calc(10px + var(--safe-r)) calc(8px + var(--safe-b)) calc(10px + var(--safe-l)); display: flex; flex-direction: column; align-items: center; gap: 6px; background: linear-gradient(transparent, rgba(10,12,18,.55)); z-index: 4; }
+#photo.hide { display: none; }
+#photo .poses { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+#photo .pose { font-family: var(--comic); font-size: 18px; letter-spacing: .04em; padding: 5px 12px; border: 3px solid var(--ink); border-radius: 10px; background: var(--white); color: var(--ink); box-shadow: 2px 2px 0 var(--ink); }
+#photo .pose.on { background: var(--yellow); }
+#photo .prow2 { display: flex; gap: 10px; }
+#photo .snap { font-size: 26px; padding: 8px 26px; }
+#photo .phint { font-size: 12px; font-weight: 900; color: var(--white); text-shadow: 1px 1px 0 var(--ink); text-align: center; }
+@media (max-height: 520px) {
+  #funbar { font-size: 13px; }
+  #stunt .sn { font-size: 24px; } #stunt .sm { font-size: 19px; } #stunt .st { font-size: 12px; }
+  .chgrid { grid-template-columns: repeat(5, 1fr); gap: 5px; } .chs .ci { font-size: 20px; } .chs .cn { font-size: 12px; } .chs .cb { display: none; }
+  .pilotcard { padding: 5px 10px; } .pilotcard .lvbig b { font-size: 32px; } .pilotcard .pt { font-size: 19px; }
+  .album .ph { width: 130px; }
+  #photo .pose { font-size: 14px; padding: 3px 8px; } #photo .snap { font-size: 20px; padding: 5px 16px; } #photo .phint { display: none; }
+}
+@media (max-width: 760px) { .chgrid { grid-template-columns: repeat(3, 1fr); } }
 </style>
 </head>
 <body>
