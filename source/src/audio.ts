@@ -279,7 +279,93 @@ class Sfx {
     if (!a.s && level > 0.001) { a.s = this.loopSrc(key); if (a.s) a.s.connect(a.g); }
     a.g.gain.setTargetAtTime(clamp(level, 0, 1) * vol, ctx.currentTime, 0.5);
   }
-  ambienceOff() { for (const k of this.amb.keys()) this.ambience(k, 0); }
+  ambienceOff() { for (const k of this.amb.keys()) this.ambience(k, 0); this.cityBed(0, 0); }
+
+  // ---- city sounds (Version 14), all synthesised: crowd murmur, the fountain, car horns, buses, pigeons
+  private city: { fG: GainNode; cG: GainNode; voices: { f1: BiquadFilterNode; f2: BiquadFilterNode; g: GainNode; next: number }[] } | null = null;
+  /** levels 0..1 for the plaza fountain splash and people chattering nearby; call every frame */
+  cityBed(fountain: number, chatter: number) {
+    const ctx = this.ctx; if (!ctx) return;
+    if (!this.city) {
+      if (fountain < 0.01 && chatter < 0.01) return;
+      const fG = ctx.createGain(); fG.gain.value = 0; fG.connect(this.master);
+      const fn = this.noiseSrc(true); const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+      const bp = ctx.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = 2600; bp.gain.value = 6;
+      fn.connect(hp).connect(bp).connect(fG); fn.start();
+      // a wobble so the water splashes rather than hisses
+      const lfo = ctx.createOscillator(); lfo.frequency.value = 7.3; const lg = ctx.createGain(); lg.gain.value = 1400; lfo.connect(lg).connect(bp.frequency); lfo.start();
+      const cG = ctx.createGain(); cG.gain.value = 0; cG.connect(this.out(0.25));
+      const voices = [];
+      for (let i = 0; i < 6; i++) {
+        const n = this.noiseSrc(true);
+        const f1 = ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.Q.value = 7; f1.frequency.value = 500;
+        const f2 = ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.Q.value = 9; f2.frequency.value = 1500;
+        const g = ctx.createGain(); g.gain.value = 0;
+        const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+        n.connect(f1).connect(g); n.connect(f2).connect(g);
+        if (pn) { pn.pan.value = (i / 5 - 0.5) * 1.4; g.connect(pn).connect(cG); } else g.connect(cG);
+        n.start(ctx.currentTime, Math.random() * 2);
+        voices.push({ f1, f2, g, next: 0 });
+      }
+      this.city = { fG, cG, voices };
+    }
+    const c = this.city, t = ctx.currentTime;
+    c.fG.gain.setTargetAtTime(clamp(fountain, 0, 1) * 0.22, t, 0.3);
+    c.cG.gain.setTargetAtTime(clamp(chatter, 0, 1) * 0.9, t, 0.4);
+    if (chatter < 0.01) return;
+    // babble: each voice says a syllable now and then, moving its two formants like vowels do
+    for (const v of c.voices) {
+      if (t < v.next) continue;
+      const syl = 0.09 + Math.random() * 0.16, pause = Math.random() < 0.25 ? 0.3 + Math.random() * 0.6 : 0.02;
+      v.next = t + syl + pause;
+      const hi = Math.random() < 0.5 ? 1.25 : 1;
+      v.f1.frequency.setTargetAtTime((300 + Math.random() * 550) * hi, t, 0.03);
+      v.f2.frequency.setTargetAtTime((900 + Math.random() * 1600) * hi, t, 0.03);
+      v.g.gain.setTargetAtTime(0.5 + Math.random() * 0.6, t, 0.025);
+      v.g.gain.setTargetAtTime(0, t + syl, 0.04);
+    }
+  }
+  /** where a positional synth sound sits: volume, pan, and false when too far */
+  private place(pos: V3, ref: number, max: number) {
+    const l = this.lis; const dx = pos.x - l.p.x, dy = pos.y - l.p.y, dz = pos.z - l.p.z;
+    const d = Math.hypot(dx, dy, dz) || 1; if (d > max) return null;
+    return { vol: Math.min(1, ref / Math.max(ref, d)) ** 0.9, pan: ((dx * l.r.x + dy * l.r.y + dz * l.r.z) / d) * 0.85, lp: 16000 / (1 + d / 90) };
+  }
+  private placed(p: { vol: number; pan: number; lp: number }) {
+    const ctx = this.ctx!; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = p.lp;
+    const g = ctx.createGain(); g.gain.value = p.vol; f.connect(g);
+    if (ctx.createStereoPanner) { const pn = ctx.createStereoPanner(); pn.pan.value = clamp(p.pan, -1, 1); g.connect(pn).connect(this.out(0.15)); } else g.connect(this.out(0.15));
+    return f;
+  }
+  /** a friendly car horn (beep, or beep-beep); bus horns are lower */
+  carHorn(pos: V3, big = false) {
+    if (!this.ctx) return; const p = this.place(pos, 25, 260); if (!p) return;
+    const d = this.placed(p), t = this.ctx.currentTime, f = big ? 290 : 420 + Math.random() * 60;
+    const n = Math.random() < 0.5 ? 2 : 1;
+    for (let k = 0; k < n; k++) {
+      const t0 = t + k * 0.22, len = n === 2 ? 0.13 : 0.32;
+      for (const m of [1, 1.26]) {
+        const o = this.ctx.createOscillator(); o.type = 'square'; o.frequency.value = f * m;
+        const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.06, t0 + 0.015); g.gain.setValueAtTime(0.06, t0 + len); g.gain.linearRampToValueAtTime(0, t0 + len + 0.03);
+        o.connect(g).connect(d); o.start(t0); o.stop(t0 + len + 0.05);
+      }
+    }
+  }
+  /** a bus pulling past: low diesel rumble and the hiss of its air brakes */
+  busPass(pos: V3, brake: boolean) {
+    if (!this.ctx) return; const p = this.place(pos, 15, 120); if (!p) return;
+    const d = this.placed(p), t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(48, t); o.frequency.linearRampToValueAtTime(62, t + 1.4);
+    const lf = this.ctx.createBiquadFilter(); lf.type = 'lowpass'; lf.frequency.value = 220;
+    const g = this.ctx.createGain(); this.env(g, t, 0.3, 0.32, 1.6); o.connect(lf).connect(g).connect(d); o.start(t); o.stop(t + 2.1);
+    if (brake) this.noiseHit('highpass', 4000, 2500, t + 0.2, 0.02, 0.12, 0.6, d);
+  }
+  /** a flock of pigeons clattering up into the air */
+  pigeonsUp(pos: V3) {
+    if (!this.ctx) return; const p = this.place(pos, 12, 90); if (!p) return;
+    const d = this.placed(p), t = this.ctx.currentTime;
+    for (let k = 0; k < 22; k++) this.noiseHit('bandpass', 1300 + Math.random() * 900, 900, t + k * 0.035 + Math.random() * 0.02, 0.004, 0.16 * (1 - k / 26), 0.05, d, 1.2);
+  }
   thunder(dist01 = Math.random()) {
     this.playAny(['thunder1', 'thunder2'], { vol: 0.95 - dist01 * 0.55, rate: 0.85 + Math.random() * 0.2, lp: 9000 - dist01 * 7000, pan: (Math.random() - 0.5) * 1.2 });
   }

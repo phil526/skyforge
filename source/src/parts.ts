@@ -66,6 +66,7 @@ export const SLOTS: Slot[] = [
     { id: 'galaxy', name: 'Galaxy', blurb: 'Purple and silver with pink glow.' },
     { id: 'arctic', name: 'Arctic', blurb: 'White and ice blue.' },
     { id: 'lava', name: 'Lava', blurb: 'Black and orange with fire glow.' },
+    { id: 'custom', name: 'My colours', blurb: 'Pick your own colours and shades for this Mark.' },
   ] },
 ];
 
@@ -78,6 +79,8 @@ export const PAINTS: Record<string, Paint> = {
   galaxy: { primary: '#6a2fc0', secondary: '#c9ccd8', accent: '#ff4fb8', dark: '#1d1530', glow: '#ff7af0' },
   arctic: { primary: '#f4f7fb', secondary: '#9fd4ff', accent: '#3a7bd5', dark: '#3d4a5c', glow: '#7ae8ff' },
   lava: { primary: '#22242a', secondary: '#ff6a14', accent: '#ffd23a', dark: '#111215', glow: '#ff7a1a' },
+  // 'My colours': filled in from the player's saved colours for the current Mark
+  custom: { primary: '#cc1a1a', secondary: '#f0f0f2', accent: '#ff8514', dark: '#33363f', glow: '#40f2ff' },
 };
 
 export type Loadout = Record<SlotId, string>;

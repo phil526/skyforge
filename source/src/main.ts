@@ -13,7 +13,7 @@ import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
 import { Pilot } from './flight';
 import { cityDist } from './city';
 import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
-import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, PAINTS, Stats, StatKey } from './parts';
+import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, PAINTS, Paint, Stats, StatKey } from './parts';
 
 // ------------------------------------------------------------------ setup
 const params = new URLSearchParams(location.search);
@@ -86,6 +86,9 @@ let skyId = store.get<SkyId>('sky', 'golden');
 const PRESET_DEFAULT = PRESETS[0];
 let loadout: Loadout = { ...PRESET_DEFAULT.loadout, ...store.get<Partial<Loadout>>('loadout', {}) };
 let scale = store.get<number>('scale', 1);
+// every Mark keeps its own paint, and its own "My colours"
+let markPaints = store.get<Record<string, string>>('markPaints', {});
+let customPaints = store.get<Record<string, Paint>>('customPaints', {});
 let best = store.get<Record<string, number>>('best', {});
 
 // ------------------------------------------------------------------ title / loading
@@ -100,11 +103,14 @@ const nameEl = el('div', '', '', wsUI); nameEl.id = 'suitname';
 const statsEl = el('div', 'panel', '', wsUI); statsEl.id = 'stats';
 const launchBtn = el('button', 'btn', 'LAUNCH<small>Pick a mission</small>', wsUI); launchBtn.id = 'launch';
 const showBtn = el('button', 'btn', '<span>⟳</span>SHOW OFF', wsUI); showBtn.id = 'showoff';
+const viewBtn = el('button', 'btn', '⟲ VIEW', wsUI); viewBtn.id = 'resetview';
+const zoomIn = el('button', 'btn', '+', wsUI); zoomIn.id = 'zoomin';
+const zoomOut = el('button', 'btn', '−', wsUI); zoomOut.id = 'zoomout';
 const optWrap = el('div', '', '', wsUI); optWrap.id = 'optwrap';
 const blurbEl = el('div', 'panel', '', optWrap); blurbEl.id = 'blurb';
 const optsEl = el('div', '', '', optWrap); optsEl.id = 'opts';
 const bubble = el('div', '', '', wsUI); bubble.id = 'bubble';
-el('div', 'hints', padHint('↕', '', 'part') + padHint('↔', '', 'choose') + padHint('LB RB', '', 'marks') + padHint('R', '', 'spin') + padHint('A', 'a', 'launch'), wsUI);
+el('div', 'hints', padHint('↕', '', 'part') + padHint('↔', '', 'choose') + padHint('LB RB', '', 'marks') + padHint('R', '', 'look') + padHint('LT RT', '', 'zoom') + padHint('B', 'b', 'reset view') + padHint('A', 'a', 'launch'), wsUI);
 
 type Tab = { id: SlotId | 'marks'; name: string; icon: string };
 const TABS: Tab[] = [{ id: 'marks', name: 'Marks', icon: '★' }, ...SLOTS.map((s) => ({ id: s.id, name: s.name, icon: s.icon }))];
@@ -115,7 +121,73 @@ let bubbleT = 0;
 
 const cur0 = () => currentPreset();
 function currentPreset() {
-  return PRESETS.find((p) => (p.scale || 1) === scale && (Object.keys(p.loadout) as SlotId[]).every((k) => p.loadout[k] === loadout[k]));
+  return PRESETS.find((p) => (p.scale || 1) === scale && (Object.keys(p.loadout) as SlotId[]).every((k) => k === 'paint' || p.loadout[k] === loadout[k]));
+}
+
+const markKey = () => currentPreset()?.id || 'mk7';
+/** load this Mark's saved "My colours" into the custom paint */
+function loadCustom(from?: string) {
+  const saved = customPaints[markKey()];
+  Object.assign(PAINTS.custom, saved || PAINTS[from && from !== 'custom' ? from : 'skyforge'] || PAINTS.skyforge);
+}
+if (loadout.paint === 'custom') loadCustom();
+
+// ---- the colour picker for "My colours": main, second, trim and glow, each with a shade slider
+const PAINT_ROWS: { key: 'primary' | 'secondary' | 'accent' | 'glow'; name: string }[] = [
+  { key: 'primary', name: 'Main' }, { key: 'secondary', name: 'Second' }, { key: 'accent', name: 'Trim' }, { key: 'glow', name: 'Glow' },
+];
+const SWATCHES: [number, number][] = [[0, 0.82], [18, 0.95], [32, 1], [48, 1], [95, 0.65], [140, 0.6], [175, 0.75], [195, 0.85], [218, 0.75], [262, 0.62], [290, 0.6], [325, 0.75], [0, 0], [0, -1], [0, -2]];
+const painter = el('div', 'panel', '', optWrap); painter.id = 'painter';
+let painterRow = -1;
+const hsl = new THREE.Color();
+function paintHSL(hex: string) { hsl.set(hex); const o = { h: 0, s: 0, l: 0 }; hsl.getHSL(o, THREE.SRGBColorSpace); return o; }
+function setPaintColour(key: typeof PAINT_ROWS[number]['key'], h: number, s: number, l: number) {
+  hsl.setHSL(h, s, l, THREE.SRGBColorSpace);
+  const c = PAINTS.custom;
+  c[key] = '#' + hsl.getHexString(THREE.SRGBColorSpace);
+  if (key === 'primary') { const d = paintHSL(c.primary); hsl.setHSL(d.h, Math.min(0.35, d.s), Math.min(0.2, d.l * 0.45 + 0.06), THREE.SRGBColorSpace); c.dark = '#' + hsl.getHexString(THREE.SRGBColorSpace); }
+  customPaints = { ...customPaints, [markKey()]: { ...c } }; store.set('customPaints', customPaints);
+  ws.suit.setPaint('custom');
+  const sw = document.getElementById('customsw');
+  if (sw) sw.querySelectorAll('span').forEach((sp, i) => { sp.style.background = [c.primary, c.secondary, c.accent, c.glow][i]; });
+}
+function renderPainter() {
+  const show = TABS[tabIdx].id === 'paint' && loadout.paint === 'custom';
+  painter.classList.toggle('hide', !show);
+  if (!show) { painterRow = -1; return; }
+  painter.innerHTML = '';
+  PAINT_ROWS.forEach((r, ri) => {
+    const cur = paintHSL(PAINTS.custom[r.key]);
+    const row = el('div', 'prow' + (ri === painterRow ? ' sel' : ''), `<b>${r.name}</b>`, painter);
+    SWATCHES.forEach(([hue, sat]) => {
+      const neutral = sat <= 0;
+      const l = neutral ? (sat === 0 ? 0.93 : sat === -1 ? 0.55 : 0.12) : 0.5;
+      hsl.setHSL(hue / 360, neutral ? 0 : sat, l, THREE.SRGBColorSpace);
+      const on = neutral ? cur.s < 0.08 && Math.abs(cur.l - l) < 0.2 : cur.s >= 0.08 && Math.abs(((cur.h * 360 - hue + 540) % 360) - 180) < 8;
+      const b = el('button', 'psw' + (on ? ' on' : ''), '', row); b.style.background = '#' + hsl.getHexString(THREE.SRGBColorSpace);
+      b.onclick = () => { sfx.click(); painterRow = ri; setPaintColour(r.key, hue / 360, neutral ? 0 : sat, neutral ? l : Math.min(0.8, Math.max(0.2, cur.s < 0.08 ? 0.5 : cur.l))); renderPainter(); };
+    });
+    const sl = el('input', 'pshade', '', row) as HTMLInputElement;
+    sl.type = 'range'; sl.min = '8'; sl.max = '92'; sl.value = String(Math.round(cur.l * 100));
+    sl.style.setProperty('--c', PAINTS.custom[r.key]);
+    sl.oninput = () => { const c2 = paintHSL(PAINTS.custom[r.key]); painterRow = ri; setPaintColour(r.key, c2.h, c2.s, +sl.value / 100); sl.style.setProperty('--c', PAINTS.custom[r.key]); };
+    sl.onchange = () => renderPainter();
+  });
+  el('div', 'phint', input.lastDevice === 'pad' ? '↕ row · ↔ colour · LB / RB shade' : 'Tap a colour, slide for lighter or darker', painter);
+}
+/** controller: move along the picker */
+function painterAct(a: string) {
+  if (painterRow < 0) return false;
+  const r = PAINT_ROWS[painterRow], cur = paintHSL(PAINTS.custom[r.key]);
+  if (a === 'left' || a === 'right') {
+    let i = SWATCHES.findIndex(([hue, sat]) => sat > 0 && cur.s >= 0.08 && Math.abs(((cur.h * 360 - hue + 540) % 360) - 180) < 8);
+    if (i < 0) i = SWATCHES.findIndex(([, sat]) => sat <= 0 && cur.s < 0.08 && Math.abs(cur.l - (sat === 0 ? 0.93 : sat === -1 ? 0.55 : 0.12)) < 0.2);
+    i = ((i < 0 ? 0 : i) + (a === 'right' ? 1 : -1) + SWATCHES.length) % SWATCHES.length;
+    const [hue, sat] = SWATCHES[i], neutral = sat <= 0;
+    setPaintColour(r.key, hue / 360, neutral ? 0 : sat, neutral ? (sat === 0 ? 0.93 : sat === -1 ? 0.55 : 0.12) : Math.min(0.8, Math.max(0.2, cur.s < 0.08 ? 0.5 : cur.l)));
+  } else if (a === 'lb' || a === 'rb') setPaintColour(r.key, cur.h, cur.s, Math.min(0.92, Math.max(0.08, cur.l + (a === 'rb' ? 0.06 : -0.06))));
+  else return false;
+  sfx.click(); renderPainter(); return true;
 }
 
 function renderTabs() {
@@ -148,7 +220,7 @@ function renderOpts() {
     const curId = loadout[slot.id];
     for (const o of slot.options) {
       let inner = `<div class="n">${o.name}</div>`;
-      if (slot.id === 'paint') { const p = PAINTS[o.id]; inner += `<div class="sw"><span style="background:${p.primary}"></span><span style="background:${p.secondary}"></span><span style="background:${p.accent}"></span><span style="background:${p.glow}"></span></div>`; }
+      if (slot.id === 'paint') { const p = PAINTS[o.id]; inner += `<div class="sw"${o.id === 'custom' ? ' id="customsw"' : ''}><span style="background:${p.primary}"></span><span style="background:${p.secondary}"></span><span style="background:${p.accent}"></span><span style="background:${p.glow}"></span></div>`; }
       else inner += `<div class="t">${statTags(o.stats)}</div>`;
       const b = el('button', 'opt' + (o.id === curId ? ' on' : ''), inner, optsEl);
       b.onclick = () => applyPart(slot.id, o.id);
@@ -158,6 +230,7 @@ function renderOpts() {
   }
   const on = optsEl.querySelector('.on') as HTMLElement | null;
   if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  renderPainter();
 }
 
 function renderStats() {
@@ -215,6 +288,10 @@ function setScale(s: number) {
 
 function applyPart(slot: SlotId, id: string) {
   if (loadout[slot] === id) return;
+  if (slot === 'paint') {
+    if (id === 'custom') loadCustom(loadout.paint);
+    markPaints = { ...markPaints, [markKey()]: id }; store.set('markPaints', markPaints);
+  }
   loadout = { ...loadout, [slot]: id };
   ws.suit.setPart(slot, id, true);
   if (slot === 'paint') { sfx.chime([700, 1050], 0.05, 0.12); }
@@ -232,7 +309,8 @@ function applyPart(slot: SlotId, id: string) {
 
 function applyPreset(id: string) {
   const p = PRESETS.find((x) => x.id === id)!;
-  loadout = { ...p.loadout };
+  loadout = { ...p.loadout, paint: markPaints[p.id] || p.loadout.paint };
+  if (loadout.paint === 'custom') { const keep = customPaints[p.id]; Object.assign(PAINTS.custom, keep || PAINTS[p.loadout.paint]); }
   setScale(p.scale || 1);
   ws.suit.setLoadout(loadout, true);
   sfx.whirr(0.5);
@@ -272,15 +350,32 @@ function toggleShowOff() {
 }
 showBtn.onclick = () => toggleShowOff();
 
-// drag to spin the suit
-let dragId: number | null = null, dragX = 0, dragY = 0;
-canvas.addEventListener('pointerdown', (e) => { if (screen !== 'workshop') return; dragId = e.pointerId; dragX = e.clientX; dragY = e.clientY; });
+// free camera: drag to turn the suit right round and tilt up and down; pinch, wheel, +/- or the triggers zoom
+const ptrs = new Map<number, { x: number; y: number }>();
+let pinchD = 0;
+canvas.addEventListener('pointerdown', (e) => { if (screen !== 'workshop') return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinchD = Math.hypot(a.x - b.x, a.y - b.y); } });
 addEventListener('pointermove', (e) => {
-  if (dragId !== e.pointerId || screen !== 'workshop') return;
-  ws.drag((e.clientX - dragX) * 0.03, (e.clientY - dragY) * 0.004);
-  dragX = e.clientX; dragY = e.clientY;
+  const p = ptrs.get(e.pointerId);
+  if (!p || screen !== 'workshop') return;
+  if (ptrs.size >= 2) {
+    p.x = e.clientX; p.y = e.clientY;
+    const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchD > 0 && d > 0) ws.zoomBy(pinchD / d);
+    pinchD = d; return;
+  }
+  ws.drag((e.clientX - p.x) * 0.03, (e.clientY - p.y) * 0.006);
+  p.x = e.clientX; p.y = e.clientY;
 });
-addEventListener('pointerup', (e) => { if (dragId === e.pointerId) dragId = null; });
+const ptrUp = (e: PointerEvent) => { ptrs.delete(e.pointerId); pinchD = 0; };
+addEventListener('pointerup', ptrUp); addEventListener('pointercancel', ptrUp);
+canvas.addEventListener('wheel', (e) => { if (screen !== 'workshop') return; e.preventDefault(); ws.zoomBy(Math.exp(Math.max(-1, Math.min(1, e.deltaY * 0.0015)))); }, { passive: false });
+addEventListener('keydown', (e) => {
+  if (screen !== 'workshop') return;
+  if (e.key === '+' || e.key === '=') ws.zoomBy(0.85); else if (e.key === '-' || e.key === '_') ws.zoomBy(1 / 0.85); else if (e.key === '0') ws.resetView();
+});
+viewBtn.onclick = () => { sfx.click(); ws.resetView(); };
+zoomIn.onclick = () => { sfx.click(); ws.zoomBy(0.75); };
+zoomOut.onclick = () => { sfx.click(); ws.zoomBy(1 / 0.75); };
 
 // ------------------------------------------------------------------ generic overlay menus
 class Menu {
@@ -842,6 +937,10 @@ function step(dt: number) {
   if (screen === 'workshop' || screen === 'missions' || screen === 'postcards' || screen === 'suitup') {
     if (screen === 'workshop') {
       for (const a of acts) {
+        const painting = TABS[tabIdx].id === 'paint' && loadout.paint === 'custom';
+        if (painting && a === 'down' && painterRow < PAINT_ROWS.length - 1) { sfx.click(); painterRow++; renderPainter(); continue; }
+        if (painting && a === 'up' && painterRow >= 0) { sfx.click(); painterRow--; renderPainter(); continue; }
+        if (painting && painterAct(a)) continue;
         if (a === 'up') { sfx.click(); selectTab(tabIdx - 1); }
         else if (a === 'down') { sfx.click(); selectTab(tabIdx + 1); }
         else if (a === 'left') cycleOption(-1);
@@ -850,9 +949,12 @@ function step(dt: number) {
         else if (a === 'rb') cyclePreset(1);
         else if (a === 'ok' || a === 'start') { sfx.click(); openMissions(); break; }
         else if (a === 'cam') toggleShowOff();
+        else if (a === 'back') { sfx.click(); ws.resetView(); }
       }
       const s = input.state;
-      if (Math.abs(s.rx) > 0.1 || Math.abs(s.ry) > 0.1) ws.drag(s.rx * 0.9, -s.ry * dt * 0.8);
+      if (Math.abs(s.rx) > 0.1 || Math.abs(s.ry) > 0.1) ws.drag(s.rx * 0.9, -s.ry * dt * 1.4);
+      // triggers zoom: RT in, LT out
+      if (input.lastDevice === 'pad' && (s.thrust > 0.1 || s.brake > 0.1)) ws.zoomBy(Math.exp((s.brake - s.thrust) * dt * 1.2));
       bubbleT -= dt;
       if (bubbleT < 0) bubble.style.opacity = '0';
       const hp = ws.helperScreenPos(innerWidth, innerHeight);
@@ -897,6 +999,7 @@ function step(dt: number) {
       pilot.update(dt, world.boxes);
       flightSuit!.update(dt);
       world.update(dt, flightCam, pilot.pos, pilot.vel);
+      world.cityLife.screenCam(renderer, pilot.pos);
       const st = mission.update(dt);
       // HUD
       (objEl.children[0] as HTMLElement).textContent = st.title;

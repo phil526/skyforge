@@ -5,7 +5,7 @@ import { Sea } from './sea';
 import { Life } from './life';
 import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props';
 import { SkyExtras } from './skyextra';
-import { buildCity, inCityArea, CITY_C1 } from './city';
+import { buildCity, inCityArea, CITY_C1, City } from './city';
 
 // World: sea, islands, a harbour city, a mountain, the Skyforge base.
 // +Y up. Sea level is y = 0. Units are metres.
@@ -115,6 +115,8 @@ export interface World {
   city: THREE.Vector3;
   /** the fountain plaza in the south district */
   plaza: THREE.Vector3;
+  /** streets, traffic, people and the plaza screen */
+  cityLife: City;
   /** thruster wash: trees near this point bend away (k 0..1) */
   setWash(p: THREE.Vector3, k: number): void;
   /** inside Red Canyon, below the rim */
@@ -408,7 +410,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     for (let i = 0; i < 2000 && rocks.length < (quality === 'low' ? 60 : 120); i++) {
       const x = (R() - 0.5) * SIZE, z = (R() - 0.5) * SIZE;
       const h = terrainHeight(x, z);
-      if (h < -1.5 || h > 120 || Math.hypot(x, z + 30) < 62) continue;
+      if (h < -1.5 || h > 120 || Math.hypot(x, z + 30) < 62 || inCityArea(x, z)) continue;
       const s = 1.2 + R() * (h < 2 ? 4 : 2.5);
       rocks.push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.2, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.28), new THREE.Vector3(s, s * (0.6 + R() * 0.6), s)));
     }
@@ -487,13 +489,13 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     setWindowGlow(night);
     for (const m of neonMats) m.color.setScalar(night ? 2.1 : 1.15);
     life.setNight(night);
-    city.setNight(night);
+    city.setSky(p, env.sunDir);
   };
   applySky();
 
   let t = 0;
   return {
-    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life, extras, city: cityC, plaza: city.plaza,
+    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life, extras, city: cityC, plaza: city.plaza, cityLife: city,
     setWash(p: THREE.Vector3, k: number) { washU.uWash.value.copy(p); washU.uWashK.value = k; },
     inCanyon(p: THREE.Vector3) {
       if (Math.hypot(p.x - CANYON_C.x, p.z - CANYON_C.z) > 170) return false;

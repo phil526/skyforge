@@ -93,7 +93,14 @@ function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
   const hit = matCache.get(name);
   if (hit) return hit;
   let m: THREE.Material;
-  if (name === 'streetlight') {
+  if (name === 'tl_red' || name === 'tl_amber' || name === 'tl_green') {
+    m = new THREE.MeshBasicMaterial({ color: '#ffffff' });   // tinted per instance: lit or dim
+  } else if (name === 'tail') {
+    m = new THREE.MeshBasicMaterial({ color: src.color.clone().multiplyScalar(0.8) });
+    m.userData.base = src.color.clone();
+  } else if (name === 'shop_glass') {
+    m = new THREE.MeshToonMaterial({ color: src.color, gradientMap: worldToonGrad, emissive: new THREE.Color(0) });
+  } else if (name === 'streetlight') {
     m = new THREE.MeshBasicMaterial({ color: src.color.clone() });
     m.userData.base = src.color.clone();
   } else if (name === 'glow' || name === 'lamp' || name === 'redlight') {
