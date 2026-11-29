@@ -37,6 +37,8 @@ COL = {
     'cont_red': '#c8463a', 'cont_blue': '#2f6fb8', 'cont_green': '#3f9a5a', 'cont_orange': '#e8832a', 'cont_teal': '#2aa6a0',
     'deck_grey': '#5d6470', 'grass': '#5cae4a', 'isle_rock': '#9a8a7c', 'isle_dark': '#6f645c', 'rope': '#c9a56a',
     'plank': '#9b6b3e', 'arch_rock': '#c98a5e', 'jet_white': '#f6f7fa', 'jet_tail': '#d8282e',
+    'ped_cloth': '#ffffff', 'ped_skin': '#ffffff', 'ped_hair': '#ffffff', 'ped_pants': '#ffffff', 'ped_shoe': '#2a2a30',
+    'streetlight': '#f3efdc', 'bus_red': '#d42a2a', 'water_f': '#8fd8ff', 'stone': '#d9cbb0',
 }
 
 
@@ -722,10 +724,95 @@ def rope_bridge():
     return finish('rope_bridge', p)
 
 
+# ======================================================================= city life (Version 13)
+def ped_body():
+    """A person, 1.75 m, facing -Y (game +Z). Clothes/skin/hair are white: the game tints each person.
+    The legs and the waving right arm are separate props (ped_leg, ped_arm) that swing at the hip/shoulder."""
+    p = [box('pb_torso', (0.42, 0.24, 0.58), (0, 0, 1.13), 'ped_cloth', bevel=0.06, top=(1.0, 0.9), bot=(0.86, 0.9)),
+         box('pb_hips', (0.36, 0.22, 0.14), (0, 0, 0.86), 'ped_pants', bevel=0.04),
+         cyl('pb_neck', 0.06, 0.06, 0.1, (0, 0, 1.46), M('ped_skin'), verts=8),
+         ell('pb_head', (0.12, 0.13, 0.15), (0, -0.01, 1.6), M('ped_skin'), segs=12, rings=8),
+         ell('pb_hair', (0.13, 0.14, 0.1), (0, 0.02, 1.68), M('ped_hair'), segs=12, rings=6, cut_below=-0.2),
+         ell('pb_nose', (0.025, 0.03, 0.03), (0, -0.14, 1.59), M('ped_skin'), segs=6, rings=4),
+         # left arm hangs by the side
+         box('pb_arm', (0.12, 0.13, 0.5), (-0.28, 0, 1.12), 'ped_cloth', bevel=0.04, rot=(0, 0.08, 0)),
+         ell('pb_hand', (0.06, 0.06, 0.07), (-0.3, 0, 0.83), M('ped_skin'), segs=8, rings=5)]
+    for s in (-1, 1):
+        p.append(ell(f'pb_eye{s}', (0.018, 0.012, 0.022), (s * 0.045, -0.125, 1.62), M('black'), segs=6, rings=4))
+    return finish('ped_body', p)
+
+
+def ped_leg():
+    """One leg, origin at the hip, hanging down to the ground (0.88 m)."""
+    p = [box('pl_leg', (0.15, 0.17, 0.78), (0, 0, -0.39), 'ped_pants', bevel=0.04),
+         box('pl_shoe', (0.15, 0.27, 0.1), (0, -0.05, -0.83), 'ped_shoe', bevel=0.04)]
+    return finish('ped_leg', p)
+
+
+def ped_arm():
+    """Right arm, origin at the shoulder, hanging down; the game swings it or waves it."""
+    p = [box('pa_arm', (0.12, 0.13, 0.5), (0, 0, -0.25), 'ped_cloth', bevel=0.04),
+         ell('pa_hand', (0.06, 0.06, 0.07), (0, 0, -0.55), M('ped_skin'), segs=8, rings=5)]
+    return finish('ped_arm', p)
+
+
+def bus():
+    """Red double-decker bus, 10 m long, facing -Y."""
+    p = [box('bu_body', (2.5, 10, 3.9), (0, 0, 2.35), 'bus_red', bevel=0.18),
+         box('bu_win1', (2.54, 8.6, 0.9), (0, 0.3, 1.95), 'win_dark'),
+         box('bu_win2', (2.54, 9.4, 0.9), (0, 0.1, 3.45), 'win_dark'),
+         box('bu_band', (2.56, 10.02, 0.22), (0, 0, 2.72), 'white'),
+         box('bu_screen', (2.2, 0.06, 0.9), (0, -5.0, 1.95), 'win_dark'),
+         box('bu_dest', (1.6, 0.08, 0.32), (0, -5.02, 3.0), 'lamp'),
+         box('bu_roof', (2.3, 9.6, 0.12), (0, 0, 4.32), 'white')]
+    for sx in (-1, 1):
+        for sy in (-3.4, 3.2):
+            p.append(cyl(f'bu_wh{sx}{sy}', 0.55, 0.55, 0.35, (sx * 1.15, sy, 0.55), M('tyre'), verts=12, rot=(0, PI / 2, 0), smooth=False))
+        p.append(box(f'bu_head{sx}', (0.36, 0.1, 0.22), (sx * 0.85, -5.02, 0.9), 'lamp'))
+    return finish('bus', p)
+
+
+def street_lamp():
+    """Street lamp, 6.5 m, the arm reaching out over the road (towards -Y)."""
+    p = [cyl('sl_base', 0.22, 0.18, 0.5, (0, 0, 0.25), M('dark'), verts=8),
+         cyl('sl_pole', 0.09, 0.07, 6.3, (0, 0, 3.4), M('dark'), verts=8),
+         box('sl_arm', (0.1, 1.6, 0.1), (0, -0.75, 6.45), 'dark'),
+         box('sl_head', (0.42, 0.7, 0.18), (0, -1.5, 6.38), 'dark', bevel=0.05),
+         box('sl_light', (0.34, 0.6, 0.04), (0, -1.5, 6.27), 'streetlight')]
+    return finish('street_lamp', p)
+
+
+def fountain():
+    """City plaza fountain: round basin, two tiers, water."""
+    p = [cyl('fo_basin', 5.2, 5.2, 0.7, (0, 0, 0.35), M('stone'), verts=24, smooth=False),
+         cyl('fo_rim', 5.5, 5.5, 0.18, (0, 0, 0.79), M('white'), verts=24, smooth=False),
+         cyl('fo_water', 4.9, 4.9, 0.1, (0, 0, 0.66), M('water_f'), verts=24, smooth=False),
+         cyl('fo_col', 0.6, 0.45, 2.2, (0, 0, 1.6), M('stone'), verts=12, smooth=False),
+         cyl('fo_bowl', 1.2, 2.2, 0.5, (0, 0, 2.7), M('white'), verts=16, smooth=False),
+         cyl('fo_bwater', 2.0, 2.0, 0.08, (0, 0, 2.92), M('water_f'), verts=16, smooth=False),
+         cyl('fo_col2', 0.3, 0.22, 1.3, (0, 0, 3.55), M('stone'), verts=10, smooth=False),
+         cyl('fo_bowl2', 0.5, 1.0, 0.3, (0, 0, 4.3), M('white'), verts=12, smooth=False),
+         cyl('fo_jet', 0.18, 0.05, 1.6, (0, 0, 5.2), M('water_f'), verts=8)]
+    for k in range(8):
+        a = k * PI / 4
+        p.append(cyl(f'fo_spout{k}', 0.12, 0.04, 1.4, (math.cos(a) * 1.7, math.sin(a) * 1.7, 2.0), M('water_f'), verts=6,
+                     rot=(math.sin(a) * 0.5, -math.cos(a) * 0.5, 0)))
+    return finish('fountain', p)
+
+
+def bench():
+    p = [box('be_seat', (1.8, 0.5, 0.08), (0, 0, 0.45), 'deck_wood'),
+         box('be_back', (1.8, 0.08, 0.4), (0, 0.24, 0.75), 'deck_wood', rot=(0.15, 0, 0))]
+    for x in (-0.75, 0.75):
+        p.append(box(f'be_leg{x}', (0.08, 0.5, 0.45), (x, 0, 0.22), 'dark'))
+    return finish('bench', p)
+
+
 for fn in (hangar, tower_glass_tall, tower_stepped, tower_round, tower_twist, tower_mid_a, tower_mid_b,
            tower_low_a, tower_low_b, bridge, lighthouse, boat_fish, boat_ferry, boat_sail, boat_speed,
            car, van, gull, palm, round_tree, pine, rock, turbine, crane, range_platform,
-           cargo_ship, carrier, airliner, sky_island, rock_arch, rope_bridge):
+           cargo_ship, carrier, airliner, rock_arch, rope_bridge,
+           ped_body, ped_leg, ped_arm, bus, street_lamp, fountain, bench):
     fn()
     print('built', fn.__name__)
 

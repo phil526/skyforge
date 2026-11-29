@@ -93,7 +93,10 @@ function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
   const hit = matCache.get(name);
   if (hit) return hit;
   let m: THREE.Material;
-  if (name === 'glow' || name === 'lamp' || name === 'redlight') {
+  if (name === 'streetlight') {
+    m = new THREE.MeshBasicMaterial({ color: src.color.clone() });
+    m.userData.base = src.color.clone();
+  } else if (name === 'glow' || name === 'lamp' || name === 'redlight') {
     const c = src.color.clone().multiplyScalar(name === 'lamp' ? 2.4 : name === 'redlight' ? 7 : 3.2);
     m = new THREE.MeshBasicMaterial({ color: c });
   } else if (name.startsWith('win_')) {

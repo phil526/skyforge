@@ -8,7 +8,7 @@ import { sfx } from './audio';
 import type { Box } from './world';
 
 // The bigger sky: a cloud deck with a sea of clouds on top and sunbeams through the gaps, far-off
-// storms with lightning and rain curtains, a rainbow, floating sky islands with waterfalls (Blender),
+// storms with lightning and rain curtains, a rainbow,
 // a rock arch (Blender), an aircraft carrier to land on (Blender), airliners with contrails (Blender),
 // steam over Mount Ember, and the postcards you collect by finding each place.
 
@@ -34,7 +34,7 @@ export const LANDMARKS: Landmark[] = [
   { id: 'spire', name: 'Spire Rock', emoji: '🪨', blurb: 'Find the tall rock out at sea' },
   { id: 'arch', name: 'The Great Arch', emoji: '🌉', blurb: 'Fly through the rock arch' },
   { id: 'canyon', name: 'Red Canyon', emoji: '🏜️', blurb: 'Fly down inside the canyon' },
-  { id: 'skyisles', name: 'Sky Islands', emoji: '🏝️', blurb: 'Visit the floating islands' },
+  { id: 'plaza', name: 'City Plaza', emoji: '⛲', blurb: 'Land by the fountain in the city' },
   { id: 'carrier', name: 'Carrier Deck', emoji: '🚢', blurb: 'Land on the big ship' },
   { id: 'clouds', name: 'Sea of Clouds', emoji: '☁️', blurb: 'Climb above the clouds' },
   { id: 'space', name: 'Edge of Space', emoji: '🌌', blurb: 'Fly as high as you can' },
@@ -43,7 +43,6 @@ export const LANDMARKS: Landmark[] = [
 ];
 
 interface Storm { g: THREE.Group; ang: number; r: number; cloudMat: THREE.MeshLambertMaterial; curtain: THREE.ShaderMaterial; next: number; bolt: THREE.Mesh | null; boltT: number }
-interface Isle { o: THREE.Object3D; p: THREE.Vector3; fallMat: THREE.ShaderMaterial; mist: THREE.Sprite[] }
 interface Jet { o: THREE.Object3D; r: number; y: number; ang: number; dir: number; speed: number; trails: Ribbon[]; pushT: number }
 interface Puff { s: THREE.Sprite; t: number; life: number; v: THREE.Vector3; s0: number; s1: number; a: number }
 
@@ -59,7 +58,6 @@ export class SkyExtras {
   private storms: Storm[] = [];
   private rainbow: THREE.Mesh;
   private rainbowMat: THREE.ShaderMaterial;
-  private isles: Isle[] = [];
   private jets: Jet[] = [];
   private puffs: Puff[] = [];
   private puffT = 0;
@@ -150,7 +148,7 @@ export class SkyExtras {
     }
 
     // ---------------- storms far out at sea
-    for (const [ang, r] of [[2.45, 720], [-0.9, 760]] as const) {
+    for (const [ang, r] of [[2.45, 790], [-0.9, 845]] as const) {
       const g = new THREE.Group();
       const cloudMat = new THREE.MeshLambertMaterial({ color: '#545c6c', emissive: new THREE.Color(0) });
       const lump = new THREE.IcosahedronGeometry(1, 1);
@@ -190,48 +188,6 @@ export class SkyExtras {
     });
     this.rainbow = new THREE.Mesh(new THREE.RingGeometry(200, 244, 72, 1, 0, Math.PI), this.rainbowMat);
     this.group.add(this.rainbow);
-
-    // ---------------- floating sky islands (Blender) with waterfalls
-    const isleDefs: [number, number, number, number][] = [[-190, 205, -210, 0.4], [240, 250, 130, 2.2], [-70, 185, 340, 4.1]];
-    for (const [x, y, z, ry] of isleDefs) {
-      const o = prop('sky_island'); o.position.set(x, y, z); o.rotation.y = ry; this.group.add(o);
-      for (let i = 0; i < 4; i++) {
-        const a = i * 1.7 + ry, rr = 8 + (i * 7) % 16;
-        const pm = prop('palm'); pm.position.set(x + Math.cos(a) * rr, y - 0.2, z + Math.sin(a) * rr); pm.rotation.y = a * 3; pm.scale.setScalar(1.1 + (i % 2) * 0.3);
-        this.group.add(pm);
-      }
-      // collision: a flat top you can land and walk on, and the rock underneath
-      boxes.push({ min: new THREE.Vector3(x - 24, y - 7, z - 24), max: new THREE.Vector3(x + 24, y, z + 24) });
-      boxes.push({ min: new THREE.Vector3(x - 19, y - 30, z - 19), max: new THREE.Vector3(x + 19, y - 7, z + 19) });
-      boxes.push({ min: new THREE.Vector3(x - 8, y - 62, z - 8), max: new THREE.Vector3(x + 8, y - 30, z + 8) });
-      // waterfall pouring off the lip (local -z), curving out and turning to mist as it falls
-      const fallMat = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { time: { value: 0 } },
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; vec3 p = position; float f = 1.0 - uv.y; p.z -= f * f * 26.0 + f * 4.0; p.x *= 1.0 + f * 1.4; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }',
-        fragmentShader: `uniform float time; varying vec2 vUv;
-          float h(float x){ return fract(sin(x * 57.3) * 43758.5); }
-          void main(){ float col = floor(vUv.x * 14.0); float s = fract(vUv.y * 6.0 + time * 1.4 + h(col));
-            vec3 c = mix(vec3(0.55, 0.85, 1.0), vec3(1.0), smoothstep(0.6, 0.9, s));
-            float a = (0.75 + 0.25 * s) * smoothstep(0.0, 0.55, vUv.y) * smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
-            gl_FragColor = vec4(c, a); }`,
-      });
-      const fall = new THREE.Mesh(new THREE.PlaneGeometry(9, 120, 1, 24).translate(0, -60, 0), fallMat);
-      const lip = new THREE.Vector3(0, -0.6, -34.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), ry);
-      fall.position.set(x + lip.x, y + lip.y, z + lip.z); fall.rotation.y = ry;
-      this.group.add(fall);
-      // the stream across the top to the edge
-      const stream = new THREE.Mesh(new THREE.PlaneGeometry(4, 22).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#7fd6ff' }));
-      const sp = new THREE.Vector3(0, 0.12, -24).applyAxisAngle(new THREE.Vector3(0, 1, 0), ry);
-      stream.position.set(x + sp.x, y + sp.y, z + sp.z); stream.rotation.y = ry; this.group.add(stream);
-      const mist: THREE.Sprite[] = [];
-      const bottom = new THREE.Vector3(0, -95, -60).applyAxisAngle(new THREE.Vector3(0, 1, 0), ry).add(new THREE.Vector3(x, y, z));
-      for (let i = 0; i < 5; i++) {
-        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.puffMap, color: '#ffffff', transparent: true, opacity: 0.45, depthWrite: false }));
-        s.position.copy(bottom).add(new THREE.Vector3((i - 2) * 6, -i * 4, (i % 2) * 5)); s.scale.setScalar(26);
-        this.group.add(s); mist.push(s);
-      }
-      this.isles.push({ o, p: new THREE.Vector3(x, y, z), fallMat, mist });
-    }
 
     // ---------------- the Great Arch (Blender), standing in the sea west of home
     this.arch = prop('rock_arch'); this.arch.scale.setScalar(1.5); this.arch.position.set(-545, -8, -95); this.arch.rotation.y = 0.5;
@@ -358,11 +314,6 @@ export class SkyExtras {
     const st = this.storms[0].g.position;
     this.rainbow.position.set(st.x * 0.72, -2, st.z * 0.72);
     this.rainbow.lookAt(0, -2, 0);
-    // waterfalls flow, their mist breathes
-    for (const is of this.isles) {
-      is.fallMat.uniforms.time.value = t;
-      is.mist.forEach((m, i) => { const k = 0.5 + 0.5 * Math.sin(t * 0.7 + i * 1.3); m.scale.setScalar(22 + k * 10); (m.material as THREE.SpriteMaterial).opacity = 0.3 + 0.15 * k; });
-    }
     // airliners circle high up; contrails stream behind the engines
     for (const j of this.jets) {
       j.ang += j.dir * dt * j.speed / j.r;
@@ -396,17 +347,17 @@ export class SkyExtras {
   }
 
   /** the landmark the suit is at right now (for postcards), or null */
-  landmarkAt(p: THREE.Vector3, landed: boolean, onRoof: boolean, extra: { city: THREE.Vector3; lighthouse: THREE.Vector3; peak: THREE.Vector3; inCanyon: boolean }): string | null {
+  landmarkAt(p: THREE.Vector3, landed: boolean, onRoof: boolean, extra: { city: THREE.Vector3; plaza?: THREE.Vector3; lighthouse: THREE.Vector3; peak: THREE.Vector3; inCanyon: boolean }): string | null {
     if (p.y > 820) return 'space';
     const d = this.densAt(p.x, p.z);
     if (p.y > DECK_Y + 30 && p.y < 700) return 'clouds';
     void d;
+    if (landed && extra.plaza && Math.hypot(p.x - extra.plaza.x, p.z - extra.plaza.z) < 26) return 'plaza';
     if (Math.hypot(p.x - extra.city.x, p.z - extra.city.z) < 150 && p.y < 120) return 'harbour';
     if (p.distanceTo(extra.lighthouse) < 70) return 'lighthouse';
     if (Math.hypot(p.x - extra.peak.x, p.z - extra.peak.z) < 90 && p.y > extra.peak.y - 20) return 'ember';
     if (Math.hypot(p.x - 30, p.z + 560) < 100 && p.y < 160) return 'spire';
     if (extra.inCanyon) return 'canyon';
-    if (this.isles.some((i) => i.p.distanceTo(p) < 75)) return 'skyisles';
     if (landed && onRoof && Math.abs(p.x - this.carrierP.x - 2) < 17 && Math.abs(p.z - this.carrierP.z) < 70) return 'carrier';
     // through the arch: inside the opening in the arch's own frame
     const loc = this.arch.worldToLocal(p.clone());

@@ -119,7 +119,7 @@ export function flightParams(st: Stats, gadget: string) {
     accel: 18 + st.speed * 2,
     turnRate: 0.75 + st.agility * 0.17,            // rad/s yaw
     boostMult: 1.55 + st.boost * 0.05 + (gadget === 'afterburner' ? 0.15 : 0),
-    boostTank: 2.2 + st.boost * 0.45,              // seconds of boost
+    boostTank: 2 * (2.2 + st.boost * 0.45),        // seconds of boost (doubled in Version 13)
     carry: 1 + Math.floor((st.lift - 1) / 3),      // people at once (1..4)
     climb: 10 + st.lift * 1.2,
   };

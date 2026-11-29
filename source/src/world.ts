@@ -5,6 +5,7 @@ import { Sea } from './sea';
 import { Life } from './life';
 import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props';
 import { SkyExtras } from './skyextra';
+import { buildCity, inCityArea, CITY_C1 } from './city';
 
 // World: sea, islands, a harbour city, a mountain, the Skyforge base.
 // +Y up. Sea level is y = 0. Units are metres.
@@ -14,7 +15,8 @@ export const WORLD_HALF = 900;
 interface Isle { x: number; z: number; r: number; h: number; flat?: number; rough: number; canyon?: boolean }
 export const ISLES: Isle[] = [
   { x: 0, z: 0, r: 170, h: 10, flat: 0.75, rough: 0.12 },        // home: Skyforge base
-  { x: 380, z: -300, r: 230, h: 7, flat: 0.85, rough: 0.06 },    // Harbour City
+  { x: 380, z: -300, r: 230, h: 7, flat: 0.85, rough: 0 },       // Harbour City
+  { x: 360, z: -540, r: 200, h: 7, flat: 0.85, rough: 0 },       // Harbour City south district
   { x: -420, z: -330, r: 250, h: 170, rough: 0.35 },            // Mount Ember
   { x: -330, z: 330, r: 150, h: 45, rough: 0.4 },               // Palm Cove hills
   { x: 330, z: 380, r: 120, h: 28, rough: 0.5 },                // Lighthouse Point
@@ -108,9 +110,11 @@ export interface World {
   boat: THREE.Vector3;
   peak: THREE.Vector3;
   bridge: { a: THREE.Vector3; b: THREE.Vector3; deckY: number };
-  /** the bigger sky: cloud deck, storms, sky islands, arch, carrier, airliners, postcards */
+  /** the bigger sky: cloud deck, storms, arch, carrier, airliners, postcards */
   extras: SkyExtras;
   city: THREE.Vector3;
+  /** the fountain plaza in the south district */
+  plaza: THREE.Vector3;
   /** thruster wash: trees near this point bend away (k 0..1) */
   setWash(p: THREE.Vector3, k: number): void;
   /** inside Red Canyon, below the rim */
@@ -252,31 +256,10 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const add = (o: THREE.Object3D, x: number, y: number, z: number, ry = 0) => { o.position.set(x, y, z); o.rotation.y = ry; group.add(o); o.updateMatrixWorld(true); return o; };
   const collide = (b: THREE.Box3, pad = 0) => { if (!b.isEmpty()) boxes.push({ min: b.min.clone().subScalar(pad), max: b.max.clone().addScalar(pad) }); };
 
-  // --- Harbour City: Blender towers, tallest in the middle
-  const tall = ['tower_glass', 'tower_stepped', 'tower_round', 'tower_twist'];
-  const mid = ['tower_mid_a', 'tower_mid_b', 'tower_round', 'tower_stepped'];
-  const low = ['tower_low_a', 'tower_low_b', 'tower_mid_b', 'tower_mid_a'];
-  const cityC = new THREE.Vector3(380, 0, -300);
-  const towerBoxes: THREE.Box3[] = [];
-  for (let gx = -4; gx <= 4; gx++) for (let gz = -4; gz <= 4; gz++) {
-    if (R() < 0.16) continue;
-    const x = cityC.x + gx * 34 + (R() - 0.5) * 5, z = cityC.z + gz * 34 + (R() - 0.5) * 5;
-    const dc = Math.hypot(gx, gz);
-    if (dc > 4.6) continue;
-    const gy = terrainHeight(x, z);
-    if (gy < 2) continue;
-    const list = dc < 1.6 ? tall : dc < 3.1 ? mid : low;
-    const name = list[Math.floor(R() * list.length)];
-    const o = add(prop(name), x, gy - 1, z, Math.floor(R() * 4) * Math.PI / 2);
-    const roof = (o.userData.roof as number[]) || [0, 20, 0];
-    const ry = roof[1];
-    const tb = propBox(o, ry + 0.3);
-    collide(tb); towerBoxes.push(tb);
-    const up = new THREE.Box3();
-    o.traverse((c) => { const m = c as THREE.Mesh; if (!m.isMesh) return; const pa = m.geometry.getAttribute('position') as THREE.BufferAttribute; const v = new THREE.Vector3(); for (let i = 0; i < pa.count; i++) { v.fromBufferAttribute(pa, i); if (v.y > ry + 0.3 && v.y < ry + 30) up.expandByPoint(v.applyMatrix4(m.matrixWorld)); } });
-    collide(up);
-    rooftops.push(new THREE.Vector3(roof[0], roof[1], roof[2]).applyMatrix4(o.matrixWorld));
-  }
+  // --- Harbour City (src/city.ts): street grid, Blender towers, traffic and people
+  const cityC = CITY_C1.clone();
+  const city = buildCity(group, quality, terrainHeight, collide, rooftops, R, new THREE.Vector3(250, 0, -210));
+  const towerBoxes = city.towerBoxes;
   rooftops.sort((a, b) => b.y - a.y);
   // neon signs on the towers (made-up shop names), glowing brighter at night
   const neonMats: THREE.MeshBasicMaterial[] = [];
@@ -413,7 +396,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       const x = (R() - 0.5) * SIZE, z = (R() - 0.5) * SIZE;
       const h = terrainHeight(x, z);
       if (h < 1.8 || h > 95) continue;
-      if (Math.hypot(x - 380, z + 300) < 170) continue; // city
+      if (inCityArea(x, z)) continue; // city
       if (Math.hypot(x, z + 30) < 62 || Math.hypot(x - 60, z - 70) < 22 || Math.hypot(x - 360, z - 420) < 16) continue; // base, pad, lighthouse
       if (Math.hypot(x - CANYON_C.x, z - CANYON_C.z) < 200 && canyonDist(x, z) < 34) continue; // canyon walls
       const s = 0.85 + R() * 0.7;
@@ -504,12 +487,13 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     setWindowGlow(night);
     for (const m of neonMats) m.color.setScalar(night ? 2.1 : 1.15);
     life.setNight(night);
+    city.setNight(night);
   };
   applySky();
 
   let t = 0;
   return {
-    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life, extras, city: cityC,
+    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life, extras, city: cityC, plaza: city.plaza,
     setWash(p: THREE.Vector3, k: number) { washU.uWash.value.copy(p); washU.uWashK.value = k; },
     inCanyon(p: THREE.Vector3) {
       if (Math.hypot(p.x - CANYON_C.x, p.z - CANYON_C.z) > 170) return false;
@@ -545,6 +529,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       boat.position.y = 0.2 + Math.sin(t * 1.3) * 0.25; boat.rotation.z = Math.sin(t * 0.9) * 0.05;
       life.update(dt, t, focus);
       extras.update(dt, cam);
+      city.update(dt, cam.position, focus);
       washU.uTime.value = t;
       washU.uWashK.value *= Math.exp(-dt * 4);
     },

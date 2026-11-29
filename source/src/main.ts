@@ -11,6 +11,7 @@ import { Workshop } from './workshop';
 import { SuitUp } from './suitup';
 import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
 import { Pilot } from './flight';
+import { cityDist } from './city';
 import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
 import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, PAINTS, Stats, StatKey } from './parts';
 
@@ -371,7 +372,7 @@ function checkPostcards(dt: number) {
   pcCheckT -= dt;
   if (pcCheckT > 0 || !world || !pilot) return;
   pcCheckT = 0.25;
-  const id = world.extras.landmarkAt(pilot.pos, pilot.landed, pilot.onRoof, { city: world.city, lighthouse: world.lighthouse, peak: world.peak, inCanyon: world.inCanyon(pilot.pos) });
+  const id = world.extras.landmarkAt(pilot.pos, pilot.landed, pilot.onRoof, { city: world.city, plaza: world.plaza, lighthouse: world.lighthouse, peak: world.peak, inCanyon: world.inCanyon(pilot.pos) });
   if (!id || postcards[id]) return;
   const L = LANDMARKS.find((x) => x.id === id)!;
   postcards[id] = '1';
@@ -627,7 +628,7 @@ const worldSfx = {
     const pos = p.pos, alt = p.altitude;
     // beds
     sfx.ambience('waves', p.overSea || alt < 25 ? Math.max(0, 1 - alt / 70) : Math.max(0, 0.4 - alt / 60), 0.55);
-    const dc = Math.hypot(pos.x - 380, pos.z + 300), db = w.life.bridgeCentre ? Math.hypot(pos.x - w.life.bridgeCentre.x, pos.z - w.life.bridgeCentre.z) : 1e9;
+    const dc = cityDist(pos.x, pos.z), db = w.life.bridgeCentre ? Math.hypot(pos.x - w.life.bridgeCentre.x, pos.z - w.life.bridgeCentre.z) : 1e9;
     sfx.ambience('traffic', Math.max(0, 1 - dc / 280, 0.8 - db / 120) * Math.max(0, 1 - Math.max(0, pos.y - 20) / 140), 0.5);
     sfx.ambience('hum', Math.max(0, 1 - pos.distanceTo(w.hangarDoor) / 70), 0.3);
     // gulls near the flocks
