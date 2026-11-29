@@ -41,7 +41,8 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 const post = new Post(renderer, quality);
 post.enabled = !params.has('nopost') && (() => { try { return localStorage.getItem('skyforge.fx') !== 'false'; } catch { return true; } })();
 const fx = makeFx();
-const wsFx = makeFx();
+// the workshop: only real lights glow, and gently (calmer than out in the sky)
+const wsFx = makeFx(); wsFx.bloom = 0.32; wsFx.bloomT = 2.4;
 const cineFx = makeFx(); cineFx.bloomT = 2.3; cineFx.bloom = 0.6;
 let frameDt = 1 / 60;
 function draw(scene: THREE.Scene, cam: THREE.Camera, f = wsFx) { post.render(scene, cam as THREE.PerspectiveCamera, f, frameDt); }

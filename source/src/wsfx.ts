@@ -175,13 +175,13 @@ export const holoTime = { value: 0 };
 export function holoMaterial(color = '#40f2ff') {
   return new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    uniforms: { uTime: holoTime, uCol: { value: new THREE.Color(color).multiplyScalar(1.6) } },
+    uniforms: { uTime: holoTime, uCol: { value: new THREE.Color(color).multiplyScalar(1.15) } },
     vertexShader: 'varying vec3 vN; varying vec3 vV; varying float vY; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vY = w.y; vec4 mv = viewMatrix*w; vN = normalize(normalMatrix*normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }',
     fragmentShader: `uniform float uTime; uniform vec3 uCol; varying vec3 vN; varying vec3 vV; varying float vY;
       void main(){ float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
-        float scan = 0.5 + 0.5 * sin(vY * 140.0 - uTime * 9.0);
-        float flick = 0.85 + 0.15 * sin(uTime * 37.0) * sin(uTime * 13.0);
-        gl_FragColor = vec4(uCol * (0.08 + f * 0.9 + scan * 0.12) * flick, 1.0); }`,
+        float scan = 0.5 + 0.5 * sin(vY * 140.0 - uTime * 4.0);
+        float flick = 0.96 + 0.04 * sin(uTime * 3.0);
+        gl_FragColor = vec4(uCol * (0.07 + f * 0.8 + scan * 0.08) * flick, 1.0); }`,
   });
 }
 

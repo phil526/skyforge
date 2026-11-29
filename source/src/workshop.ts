@@ -313,6 +313,8 @@ export class Workshop {
   private screenT = 0;
   private reflectSet = new WeakSet<THREE.Object3D>();
   private paintMist = 0;
+  private fitK = 0;
+  private fill = new THREE.DirectionalLight('#cfe3ff', 0.45);
 
   constructor() {
     const s = this.scene;
@@ -320,12 +322,15 @@ export class Workshop {
     s.fog = new THREE.Fog('#2a3142', 16, 36);
     this.camera.layers.enable(REFLECT);
 
-    // ---------------- lights: soft fill, warm key from above, cyan rim from behind, faint lift glow
-    const hemi = new THREE.HemisphereLight('#dfe8ff', '#3a3f4f', 1.05); s.add(hemi);
-    const key = new THREE.DirectionalLight('#ffe6c4', 2.3); key.position.set(2.5, 7, 4.5); s.add(key);
-    const rim = new THREE.DirectionalLight('#6fdcff', 2.2); rim.position.set(-3, 3.5, -6); s.add(rim);
+    // ---------------- lights: calm workshop lighting. A soft warm key from the ceiling lamps up front,
+    // a cool fill from the open door on the other side, a gentle rim, and a warm bounce off the floor.
+    // Kept low enough that the white armour never blows out.
+    const hemi = new THREE.HemisphereLight('#e4e9f2', '#4a4640', 0.95); s.add(hemi);
+    const key = new THREE.DirectionalLight('#ffe9d0', 1.55); key.position.set(3, 8, 5.5); s.add(key);
+    const fill = this.fill; fill.position.set(-5, 3, 3); s.add(fill);
+    const rim = new THREE.DirectionalLight('#9fe6ff', 0.95); rim.position.set(-3, 4, -6); s.add(rim);
     const cyan = new THREE.PointLight('#40f2ff', 0, 1.8, 2); cyan.position.set(0, 0.32, 0.2); s.add(cyan);
-    this.lights = { hemi, key, rim, cyan, ceil: [], base: [1.05, 2.3, 2.2, 0] };
+    this.lights = { hemi, key, rim, cyan, ceil: [], base: [0.95, 1.55, 0.95, 0] };
     this.sunIn = new THREE.DirectionalLight('#ffd9a0', 0); this.sunIn.position.set(4, 5, -14); this.sunIn.target.position.set(0, 0, 2); s.add(this.sunIn, this.sunIn.target);
     this.weldLight.position.set(0, 1, 0.5); s.add(this.weldLight);
 
@@ -347,7 +352,7 @@ export class Workshop {
       { from: new THREE.Vector3(-8.9, 8.0, 2.5), to: new THREE.Vector3(-3.2, 0, 4.5), r: 1.3 },
       { from: new THREE.Vector3(10.9, 8.0, -5.5), to: new THREE.Vector3(6.0, 0, -2.5), r: 1.2 },
     ];
-    for (const b of beamDefs) { const m = lightBeam(b.from, b.to, 0.55, b.r, new THREE.Color('#ffe2b0'), 1); s.add(m); this.beams.push(m); }
+    for (const b of beamDefs) { const m = lightBeam(b.from, b.to, 0.38, b.r, new THREE.Color('#ffe2b0'), 1); s.add(m); this.beams.push(m); }
     this.dust = new Dust(beamDefs);
     s.add(this.dust.points);
 
@@ -390,10 +395,10 @@ export class Workshop {
     const hz = new THREE.Mesh(new THREE.CylinderGeometry(1.72, 1.72, 0.12, 40, 1, true), new THREE.MeshLambertMaterial({ map: (() => { const t = stripeTex(); t.repeat.set(12, 1); return t; })() }));
     hz.position.y = 0.06; plat.add(hz);
     s.add(plat); this.markReflect(plat);
-    this.ring = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.035, 8, 48).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color('#40f2ff').multiplyScalar(3) }));
+    this.ring = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.035, 8, 48).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color('#40f2ff').multiplyScalar(1.5) }));
     this.ring.position.y = 0.3; s.add(this.ring); this.markReflect(this.ring);
     const hp = hexPadTex();
-    this.hexMat = new THREE.MeshToonMaterial({ map: hp.map, gradientMap: wsToonG, emissive: new THREE.Color('#40f2ff'), emissiveMap: hp.glow, emissiveIntensity: 1.6 });
+    this.hexMat = new THREE.MeshToonMaterial({ map: hp.map, gradientMap: wsToonG, emissive: new THREE.Color('#40f2ff'), emissiveMap: hp.glow, emissiveIntensity: 0.7 });
     for (const side of [1, -1]) {
       const g = new THREE.CircleGeometry(0.95, 32, side > 0 ? -Math.PI / 2 : Math.PI / 2, Math.PI).rotateX(-Math.PI / 2);
       const h = new THREE.Mesh(g, this.hexMat); h.position.y = 0.295;
@@ -407,7 +412,7 @@ export class Workshop {
     for (let i = 0; i < 4; i++) { const b = new THREE.Mesh(new THREE.CylinderGeometry(0.94, 0.94, 0.06, 32, 1, true), this.pitGlow); b.position.y = -0.2 - i * 0.5; s.add(b); }
     const pitFloor = new THREE.Mesh(new THREE.CircleGeometry(0.95, 32).rotateX(-Math.PI / 2), this.pitGlow); pitFloor.position.y = -2.15; s.add(pitFloor);
     this.pitLight = new THREE.PointLight('#40f2ff', 0, 5, 2); this.pitLight.position.y = -0.6; s.add(this.pitLight);
-    const topGlow = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.03, 6, 40).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color('#40f2ff').multiplyScalar(3) })); topGlow.position.y = 3.2; s.add(topGlow);
+    const topGlow = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.03, 6, 40).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color('#40f2ff').multiplyScalar(1.5) })); topGlow.position.y = 3.2; s.add(topGlow);
 
     // ---------------- contact shadows under the feet and the suit
     const bt = blobTex();
@@ -526,7 +531,7 @@ export class Workshop {
     this.holoTable = holo;
     this.holoRoot.position.set(holo.position.x, 0.95, holo.position.z);
     s.add(this.holoRoot);
-    const beam = lightBeam(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.75, 0), 0.12, 0.38, new THREE.Color('#40f2ff').multiplyScalar(2), 2.2);
+    const beam = lightBeam(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.75, 0), 0.12, 0.38, new THREE.Color('#40f2ff').multiplyScalar(1.3), 1.4);
     beam.position.set(0, 0, 0); beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), UP);
     this.holoRoot.add(beam, this.holoSpin);
     this.holoSpin.position.y = 0.48;
@@ -942,7 +947,7 @@ export class Workshop {
         if (u >= 1) this.endJob(job, true);
       }
     }
-    if (weldN) { this.weldLight.position.copy(wl.multiplyScalar(1 / weldN)).add(new THREE.Vector3(0.15, 0.1, 0.3)); this.weldLight.intensity = 0.12 + Math.random() * 0.25; }
+    if (weldN) { this.weldLight.position.copy(wl.multiplyScalar(1 / weldN)).add(new THREE.Vector3(0.15, 0.1, 0.3)); this.weldLight.intensity += (0.14 + Math.random() * 0.1 - this.weldLight.intensity) * 0.3; }
     else this.weldLight.intensity = 0;
     void S;
   }
@@ -1039,7 +1044,7 @@ export class Workshop {
       this.dof = Math.max(Math.min(1, Math.max(0, (5.0 * S - dist) / (1.6 * S))), k * 0.7);
       // show-off lighting: two front spots, a darker room
       if (k > 0.002) {
-        for (let i = 0; i < 2; i++) { const sp = this.spots[i]; sp.light.intensity = 9 * k; sp.cone.visible = true; (sp.cone.material as THREE.ShaderMaterial).uniforms.k.value = 0.7 * k; }
+        for (let i = 0; i < 2; i++) { const sp = this.spots[i]; sp.light.intensity = 6 * k; sp.cone.visible = true; (sp.cone.material as THREE.ShaderMaterial).uniforms.k.value = 0.45 * k; }
         this.lights.hemi.intensity = this.lights.base[0] * (1 - 0.35 * k);
       } else if (this.spots[0].cone.visible && !this.cinematic) {
         for (let i = 0; i < 2; i++) { this.spots[i].light.intensity = 0; this.spots[i].cone.visible = false; }
@@ -1053,8 +1058,10 @@ export class Workshop {
     this.guardian.update(dt);
     this.updateJobs(dt);
     for (const a of this.arms) a.update(dt);
-    (this.ring.material as THREE.MeshBasicMaterial).color.setHSL(0.52, 1, 0.55 + Math.sin(this.t * 3) * 0.1).multiplyScalar(3);
-    this.hexMat.emissiveIntensity = 1.3 + Math.sin(this.t * 2.2) * 0.4 + (this.fitting ? 0.6 : 0);
+    // the pad glows steadily with a slow, gentle breath (brighter while parts are being fitted)
+    (this.ring.material as THREE.MeshBasicMaterial).color.setHSL(0.52, 1, 0.55 + Math.sin(this.t * 1.2) * 0.03).multiplyScalar(1.5);
+    this.fitK += ((this.fitting ? 1 : 0) - this.fitK) * (1 - Math.exp(-dt * 4));
+    this.hexMat.emissiveIntensity = 0.65 + Math.sin(this.t * 1.1) * 0.07 + this.fitK * 0.35;
     this.markReflect(this.suit.root);
 
     this.updateRivet(dt);
@@ -1081,6 +1088,7 @@ export class Workshop {
     const L = this.lights;
     const fu = this.floorU;
     fu.amb.value = Math.max(0.12, L.hemi.intensity / L.base[0]) * (1 - 0.25 * this.showK);
+    this.fill.intensity = 0.45 * L.key.intensity / L.base[1];
     fu.spotK.value = this.spots.reduce((a, sp) => a + sp.light.intensity, 0) / 30;
     fu.sunK.value = this.sunIn.intensity / 2.5;
     fu.alarm.value = this.beacons[0].light.intensity / 30;
