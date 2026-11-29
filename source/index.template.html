@@ -70,6 +70,10 @@ button { font-family: inherit; color: inherit; border: 0; background: none; padd
 #showoff { position: absolute; right: calc(8px + var(--safe-r)); bottom: calc(86px + var(--safe-b)); width: 194px; font-size: 20px; padding: 4px 0; background: var(--white); color: var(--ink); }
 #showoff span { display: inline-block; margin-right: 6px; }
 #showoff.on { background: var(--orange); }
+#resetview, #zoomin, #zoomout { position: absolute; bottom: calc(130px + var(--safe-b)); font-size: 18px; padding: 3px 0; background: var(--white); color: var(--ink); }
+#resetview { right: calc(8px + var(--safe-r)); width: 98px; }
+#zoomout { right: calc(110px + var(--safe-r)); width: 44px; }
+#zoomin { right: calc(158px + var(--safe-r)); width: 44px; }
 #showoff.on span { animation: sfspin 1.6s linear infinite; }
 @keyframes sfspin { to { transform: rotate(360deg); } }
 #launch small { display: block; font-family: var(--body); font-size: 11px; font-weight: 900; -webkit-text-stroke: 0; opacity: .85; letter-spacing: 0; }
@@ -86,6 +90,16 @@ button { font-family: inherit; color: inherit; border: 0; background: none; padd
 .opt .sw { display: flex; gap: 3px; margin-top: 4px; }
 .opt .sw span { width: 16px; height: 16px; border: 2px solid var(--ink); border-radius: 50%; }
 .opt.mark .n { font-size: 24px; color: var(--red); }
+#painter { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; align-self: flex-start; max-width: 100%; }
+#painter.hide { display: none; }
+#painter .prow { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; padding: 2px 4px; border-radius: 8px; overflow-x: auto; scrollbar-width: none; }
+#painter .prow.sel { outline: 3px solid var(--yellow); }
+#painter .prow b { font-family: var(--comic); font-weight: 400; font-size: 16px; width: 54px; flex: 0 0 auto; color: var(--red); letter-spacing: .04em; }
+#painter .psw { flex: 0 0 auto; width: 22px; height: 22px; border: 2px solid var(--ink); border-radius: 50%; padding: 0; }
+#painter .psw.on { transform: scale(1.25); box-shadow: 0 0 0 2px var(--yellow); }
+#painter .pshade { flex: 0 0 110px; width: 110px; margin-left: 6px; accent-color: var(--c, #cc1a1a); }
+#painter .phint { font-size: 11px; font-weight: 900; opacity: .7; }
+@media (max-height: 520px) { #painter .psw { width: 18px; height: 18px; } #painter .prow b { font-size: 14px; width: 46px; } #painter { gap: 2px; padding: 4px 6px; } }
 .opt.mark.on .n { color: var(--ink); }
 #bubble { position: absolute; max-width: 230px; padding: 8px 12px; font-weight: 800; font-size: 14px; line-height: 1.25; background: var(--white); color: var(--ink); border: 3px solid var(--ink); border-radius: 14px; box-shadow: 3px 3px 0 var(--ink); transform: translate(-50%, -100%); transition: opacity .25s; pointer-events: none; }
 #bubble::after { content: ''; position: absolute; left: 28px; bottom: -13px; border: 7px solid transparent; border-top: 9px solid var(--ink); }

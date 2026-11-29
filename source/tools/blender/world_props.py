@@ -39,6 +39,11 @@ COL = {
     'plank': '#9b6b3e', 'arch_rock': '#c98a5e', 'jet_white': '#f6f7fa', 'jet_tail': '#d8282e',
     'ped_cloth': '#ffffff', 'ped_skin': '#ffffff', 'ped_hair': '#ffffff', 'ped_pants': '#ffffff', 'ped_shoe': '#2a2a30',
     'streetlight': '#f3efdc', 'bus_red': '#d42a2a', 'water_f': '#8fd8ff', 'stone': '#d9cbb0',
+    # Version 14 city life
+    'shop_glass': '#9fd0e8', 'awning': '#ffffff', 'sign_board': '#1d2b6b', 'tl_red': '#ffffff', 'tl_amber': '#ffffff',
+    'tl_green': '#ffffff', 'tail': '#ff2a2a', 'brick': '#a9553c', 'paint': '#ffffff', 'balloon': '#ffffff',
+    'pigeon': '#8d93a3', 'pigeon_neck': '#5f7d88', 'fruit_o': '#ff9a2a', 'fruit_g': '#7cc24a', 'fruit_r': '#e23a3a',
+    'mortar': '#e9dfcf', 'solar': '#23345e', 'soil': '#6b4a2e', 'screen_frame': '#22252e',
 }
 
 
@@ -452,6 +457,7 @@ def car():
         for sy in (-1.35, 1.35):
             p.append(cyl(f'c_wh{sx}{sy}', 0.38, 0.38, 0.3, (sx * 0.85, sy, 0.38), M('tyre'), verts=10, rot=(0, PI / 2, 0), smooth=False))
         p.append(box(f'c_head{sx}', (0.4, 0.1, 0.2), (sx * 0.6, -2.1, 0.85), 'lamp'))
+        p.append(box(f'c_tail{sx}', (0.4, 0.1, 0.18), (sx * 0.62, 2.1, 0.88), 'tail'))
     return finish('car', p)
 
 
@@ -463,6 +469,8 @@ def van():
     for sx in (-1, 1):
         for sy in (-2.2, 1.8):
             p.append(cyl(f'v_wh{sx}{sy}', 0.42, 0.42, 0.3, (sx * 0.95, sy, 0.42), M('tyre'), verts=10, rot=(0, PI / 2, 0), smooth=False))
+        p.append(box(f'v_head{sx}', (0.4, 0.1, 0.22), (sx * 0.65, -3.42, 0.95), 'lamp'))
+        p.append(box(f'v_tail{sx}', (0.25, 0.1, 0.5), (sx * 0.85, 3.02, 1.2), 'tail'))
     return finish('van', p)
 
 
@@ -769,6 +777,7 @@ def bus():
         for sy in (-3.4, 3.2):
             p.append(cyl(f'bu_wh{sx}{sy}', 0.55, 0.55, 0.35, (sx * 1.15, sy, 0.55), M('tyre'), verts=12, rot=(0, PI / 2, 0), smooth=False))
         p.append(box(f'bu_head{sx}', (0.36, 0.1, 0.22), (sx * 0.85, -5.02, 0.9), 'lamp'))
+        p.append(box(f'bu_tail{sx}', (0.3, 0.1, 0.4), (sx * 1.0, 5.02, 1.0), 'tail'))
     return finish('bus', p)
 
 
@@ -808,11 +817,236 @@ def bench():
     return finish('bench', p)
 
 
+# ======================================================================= city life (Version 14)
+def shop_front():
+    """Ground-floor shop, 6 m wide, 3.2 m deep, 4.4 m tall. Origin = front bottom centre; the shop
+    window faces -Y (game +Z) and the block reaches back into the tower above it. The game tints the
+    awning per shop and lays the shop's name on the sign board."""
+    W, D, H = 6.0, 3.2, 4.4
+    p = [box('sf_block', (W, D, H), (0, D / 2, H / 2), 'concrete'),
+         box('sf_base', (W + 0.04, 0.12, 0.35), (0, -0.04, 0.175), 'dark'),
+         box('sf_win', (3.6, 0.1, 2.3), (-0.9, -0.02, 1.55), 'shop_glass'),
+         box('sf_door', (1.1, 0.1, 2.5), (1.95, -0.02, 1.25), 'shop_glass'),
+         box('sf_sign', (5.6, 0.14, 0.75), (0, -0.07, 3.9), 'sign_board'),
+         box('sf_awn', (5.7, 1.5, 0.1), (0, -0.7, 3.12), 'awning', rot=(-0.38, 0, 0)),
+         box('sf_awnlip', (5.7, 0.06, 0.3), (0, -1.42, 2.72), 'awning')]
+    for x in (-2.75, 0.9, 2.55):
+        p.append(box(f'sf_mull{x}', (0.12, 0.14, 2.6), (x, -0.05, 1.3), 'white'))
+    p.append(box('sf_sill', (3.8, 0.3, 0.12), (-0.9, -0.1, 0.38), 'white'))
+    return finish('shop_front', p)
+
+
+def traffic_light():
+    """Traffic light on a pole by the kerb; the lamps face -Y. The game tints each lamp on or off."""
+    p = [cyl('tl_pole', 0.08, 0.08, 3.4, (0, 0, 1.7), M('dark'), verts=6, smooth=False),
+         box('tl_box', (0.42, 0.3, 1.2), (0, 0, 3.6), 'dark'),
+         box('tl_back', (0.6, 0.04, 1.4), (0, 0.17, 3.6), 'black')]
+    for i, (m, z) in enumerate((('tl_red', 4.0), ('tl_amber', 3.6), ('tl_green', 3.2))):
+        p.append(cyl(f'tl_l{i}', 0.13, 0.13, 0.06, (0, -0.16, z), M(m), verts=8, rot=(PI / 2, 0, 0), smooth=False))
+    p.append(box('tl_btn', (0.16, 0.12, 0.24), (0, -0.1, 1.1), 'yellow'))
+    return finish('traffic_light', p)
+
+
+def bus_stop():
+    """Bus shelter 3.2 m long, glass back, red roof, bench and a stop sign; open side faces -Y (the road)."""
+    p = [box('bs_roof', (3.4, 1.5, 0.12), (0, 0.1, 2.5), 'bus_red'),
+         box('bs_back', (3.2, 0.06, 1.9), (0, 0.75, 1.35), 'win_sky'),
+         box('bs_side', (0.06, 1.3, 1.9), (-1.6, 0.1, 1.35), 'win_sky'),
+         box('bs_bench', (2.2, 0.4, 0.07), (0.2, 0.5, 0.48), 'deck_wood'),
+         box('bs_ad', (0.05, 1.1, 1.6), (1.62, 0.1, 1.3), 'lamp')]
+    for x in (-1.6, 1.6):
+        for y in (-0.55, 0.75):
+            p.append(cyl(f'bs_post{x}{y}', 0.04, 0.04, 2.5, (x, y, 1.25), M('dark'), verts=6))
+    p.append(cyl('bs_signpole', 0.05, 0.05, 2.8, (2.2, -0.4, 1.4), M('grey'), verts=6))
+    p.append(cyl('bs_sign', 0.32, 0.32, 0.06, (2.2, -0.4, 2.85), M('bus_red'), verts=14, rot=(PI / 2, 0, 0), smooth=False))
+    p.append(box('bs_signbar', (0.5, 0.08, 0.1), (2.2, -0.44, 2.85), 'white'))
+    return finish('bus_stop', p)
+
+
+def post_box():
+    p = [cyl('pb_body', 0.28, 0.28, 1.25, (0, 0, 0.625), M('red'), verts=14, smooth=False),
+         ell('pb_cap', (0.32, 0.32, 0.18), (0, 0, 1.25), M('red'), segs=14, rings=6, cut_below=0.0),
+         box('pb_slot', (0.3, 0.05, 0.05), (0, -0.28, 1.0), 'black'),
+         box('pb_plate', (0.22, 0.04, 0.16), (0, -0.28, 0.78), 'white'),
+         cyl('pb_foot', 0.32, 0.32, 0.1, (0, 0, 0.05), M('dark'), verts=14, smooth=False)]
+    return finish('post_box', p)
+
+
+def litter_bin():
+    p = [cyl('lb_body', 0.26, 0.22, 0.9, (0, 0, 0.45), M('green'), verts=12, smooth=False),
+         cyl('lb_lid', 0.29, 0.29, 0.08, (0, 0, 0.94), M('dark'), verts=12, smooth=False),
+         box('lb_band', (0.56, 0.56, 0.08), (0, 0, 0.7), 'yellow', top=(0.95, 0.95))]
+    return finish('litter_bin', p)
+
+
+def bollard():
+    p = [cyl('bo_post', 0.12, 0.12, 0.85, (0, 0, 0.425), M('dark'), verts=10, smooth=False),
+         ell('bo_cap', (0.13, 0.13, 0.08), (0, 0, 0.85), M('dark'), segs=10, rings=4, cut_below=0.0),
+         cyl('bo_band', 0.125, 0.125, 0.1, (0, 0, 0.7), M('white'), verts=10, smooth=False)]
+    return finish('bollard', p)
+
+
+def market_stall():
+    """Plaza market stall 3 m wide: table of fruit crates and a canopy the game tints."""
+    p = [box('ms_table', (2.8, 1.2, 0.08), (0, 0, 0.9), 'deck_wood'),
+         box('ms_front', (2.8, 0.06, 0.85), (0, -0.6, 0.45), 'awning'),
+         box('ms_canopy', (3.2, 1.9, 0.08), (0, 0.1, 2.45), 'awning', rot=(-0.2, 0, 0))]
+    for x in (-1.4, 1.4):
+        for y in (-0.6, 0.6):
+            p.append(cyl(f'ms_pole{x}{y}', 0.04, 0.04, 2.5, (x, y, 1.25), M('dark'), verts=6))
+    rnd = random.Random(3)
+    for i, m in enumerate(('fruit_o', 'fruit_g', 'fruit_r', 'fruit_o')):
+        x = -1.05 + i * 0.7
+        p.append(box(f'ms_crate{i}', (0.6, 0.5, 0.22), (x, -0.15, 1.05), 'plank'))
+        for k in range(5):
+            p.append(ell(f'ms_f{i}{k}', (0.09, 0.09, 0.09), (x - 0.18 + (k % 3) * 0.18, -0.25 + (k // 3) * 0.2, 1.2 + rnd.random() * 0.03), M(m), segs=6, rings=4))
+    return finish('market_stall', p)
+
+
+def roof_tank():
+    """Old wooden water tank on legs, 4.5 m tall."""
+    p = [cyl('rt_tank', 1.5, 1.5, 2.4, (0, 0, 2.6), M('plank'), verts=14, smooth=False),
+         ell('rt_cap', (1.6, 1.6, 0.8), (0, 0, 3.8), M('dark'), segs=14, rings=5, cut_below=0.0)]
+    for i in range(3):
+        p.append(cyl(f'rt_hoop{i}', 1.53, 1.53, 0.08, (0, 0, 1.7 + i * 0.9), M('dark'), verts=14, smooth=False))
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            p.append(box(f'rt_leg{sx}{sy}', (0.16, 0.16, 1.4), (sx * 0.9, sy * 0.9, 0.7), 'dark'))
+    return finish('roof_tank', p)
+
+
+def roof_aerial():
+    p = [cyl('ra_mast', 0.07, 0.04, 9, (0, 0, 4.5), M('grey'), verts=6)]
+    for i, (z, w) in enumerate(((5, 2.2), (6.6, 1.6), (8.0, 1.0))):
+        p.append(box(f'ra_bar{i}', (w, 0.05, 0.05), (0, 0, z), 'grey'))
+    p.append(ell('ra_dish', (0.7, 0.7, 0.25), (0.5, 0, 2.2), M('white'), segs=10, rings=5, cut_below=0.0, rot=(0, 1.2, 0)))
+    p.append(box('ra_foot', (0.8, 0.8, 0.2), (0, 0, 0.1), 'dark'))
+    return finish('roof_aerial', p)
+
+
+def roof_solar():
+    p = []
+    for i in range(3):
+        y = -2.2 + i * 2.2
+        p.append(box(f'rs_panel{i}', (5, 1.6, 0.08), (0, y, 0.8), 'solar', rot=(0.5, 0, 0)))
+        p.append(box(f'rs_leg{i}', (4.6, 0.1, 0.6), (0, y + 0.55, 0.3), 'grey'))
+    return finish('roof_solar', p)
+
+
+def roof_garden():
+    p = [box('rg_bed', (6, 4, 0.5), (0, 0, 0.25), 'plank'),
+         box('rg_soil', (5.7, 3.7, 0.1), (0, 0, 0.5), 'soil')]
+    rnd = random.Random(8)
+    for k in range(7):
+        x, y = rnd.uniform(-2.4, 2.4), rnd.uniform(-1.4, 1.4)
+        p.append(ell(f'rg_bush{k}', (0.5, 0.5, 0.45), (x, y, 0.85), M('leaf2' if k % 2 else 'leaf'), segs=8, rings=5))
+    for k in range(4):
+        p.append(ell(f'rg_fl{k}', (0.12, 0.12, 0.12), (-2 + k * 1.3, -1.6, 0.68), M(('red', 'yellow', 'orange', 'white')[k]), segs=6, rings=4))
+    return finish('roof_garden', p)
+
+
+def roof_ac():
+    p = []
+    for i in range(2):
+        x = -1.1 + i * 2.2
+        p.append(box(f'rc_unit{i}', (1.8, 1.8, 1.1), (x, 0, 0.55), 'concrete', bevel=0.05))
+        p.append(cyl(f'rc_fan{i}', 0.7, 0.7, 0.06, (x, 0, 1.12), M('dark'), verts=12, smooth=False))
+        p.append(box(f'rc_blade{i}', (1.2, 0.18, 0.04), (x, 0, 1.17), 'grey', rot=(0, 0, 0.4 + i)))
+    return finish('roof_ac', p)
+
+
+def pigeon():
+    """Pigeon, 0.32 m long, facing -Y; wings folded (the game adds flapping wings when it flies)."""
+    p = [ell('pg_body', (0.09, 0.16, 0.09), (0, 0.02, 0.16), M('pigeon'), segs=8, rings=6),
+         ell('pg_neck', (0.06, 0.06, 0.07), (0, -0.1, 0.24), M('pigeon_neck'), segs=8, rings=5),
+         ell('pg_head', (0.045, 0.05, 0.045), (0, -0.14, 0.3), M('pigeon'), segs=8, rings=5),
+         ell('pg_beak', (0.015, 0.03, 0.015), (0, -0.19, 0.29), M('beak'), segs=5, rings=3),
+         box('pg_tail', (0.1, 0.12, 0.03), (0, 0.19, 0.15), 'gullwing', rot=(0.3, 0, 0))]
+    for s in (-1, 1):
+        p.append(cyl(f'pg_leg{s}', 0.01, 0.01, 0.08, (s * 0.03, 0, 0.04), M('beak'), verts=4))
+    return finish('pigeon', p)
+
+
+def pigeon_wing():
+    """One wing, origin at the shoulder, spread out along +X."""
+    p = [box('pw_wing', (0.2, 0.12, 0.02), (0.1, 0.02, 0), 'gullwing', top=(0.6, 0.8))]
+    return finish('pigeon_wing', p)
+
+
+def balloon():
+    p = [ell('bl_ball', (0.32, 0.32, 0.4), (0, 0, 1.4), M('balloon'), segs=12, rings=8),
+         ell('bl_knot', (0.05, 0.05, 0.05), (0, 0, 0.98), M('balloon'), segs=6, rings=4),
+         cyl('bl_string', 0.006, 0.006, 0.95, (0, 0, 0.5), M('white'), verts=4)]
+    return finish('balloon', p)
+
+
+def flagpole():
+    p = [cyl('fp_pole', 0.07, 0.05, 9, (0, 0, 4.5), M('white'), verts=8),
+         ell('fp_ball', (0.14, 0.14, 0.14), (0, 0, 9.05), M('yellow'), segs=8, rings=5),
+         cyl('fp_foot', 0.3, 0.3, 0.3, (0, 0, 0.15), M('dark'), verts=10, smooth=False)]
+    return finish('flagpole', p)
+
+
+def big_screen():
+    """Plaza screen frame, 16 x 9 m picture; the game puts the moving picture in front at y -0.35."""
+    p = [box('bsc_frame', (17, 0.6, 10), (0, 0.1, 0), 'screen_frame', bevel=0.2),
+         box('bsc_trim', (17.3, 0.3, 0.4), (0, -0.15, 5.1), 'red'),
+         box('bsc_trim2', (17.3, 0.3, 0.4), (0, -0.15, -5.1), 'red')]
+    for x in (-6, 6):
+        p.append(box(f'bsc_arm{x}', (0.5, 1.6, 0.5), (x, 0.9, 3.5), 'dark'))
+        p.append(box(f'bsc_arm2{x}', (0.5, 1.6, 0.5), (x, 0.9, -3.5), 'dark'))
+    for x in (-7.8, 7.8):
+        p.append(box(f'bsc_spk{x}', (1.0, 0.5, 2.2), (x * 1.13, -0.1, -3.5), 'black'))
+    return finish('big_screen', p)
+
+
+def street_vent():
+    p = [cyl('sv_ring', 0.75, 0.75, 0.06, (0, 0, 0.03), M('dark'), verts=14, smooth=False)]
+    for i in range(5):
+        p.append(box(f'sv_slot{i}', (1.1, 0.08, 0.03), (0, -0.4 + i * 0.2, 0.07), 'black'))
+    return finish('street_vent', p)
+
+
+def _brick_building(name, H, wall, win, trim, roof):
+    W = 22.0
+    p = [box(f'{name}_body', (W, W, H), (0, 0, H / 2), wall),
+         box(f'{name}_parapet', (W + 0.5, W + 0.5, 0.9), (0, 0, H + 0.45), trim),
+         box(f'{name}_roof', (W - 0.4, W - 0.4, 0.2), (0, 0, H + 0.1), 'grey'),
+         box(f'{name}_plinth', (W + 0.2, W + 0.2, 0.6), (0, 0, 0.3), 'dark')]
+    floors = int((H - 5) // 3.4)
+    for f in range(floors):
+        z = 6.2 + f * 3.4
+        p.append(box(f'{name}_cor{f}', (W + 0.24, W + 0.24, 0.18), (0, 0, z - 1.0), trim))
+        for side in range(4):
+            for k in range(5):
+                u = -8 + k * 4
+                if side == 0:   loc, sz = (u, -W / 2 - 0.04, z), (1.6, 0.1, 1.9)
+                elif side == 1: loc, sz = (u, W / 2 + 0.04, z), (1.6, 0.1, 1.9)
+                elif side == 2: loc, sz = (-W / 2 - 0.04, u, z), (0.1, 1.6, 1.9)
+                else:           loc, sz = (W / 2 + 0.04, u, z), (0.1, 1.6, 1.9)
+                p.append(box(f'{name}_w{f}{side}{k}', sz, loc, win))
+    # chimney and roof door hut
+    p.append(box(f'{name}_chim', (1.2, 1.2, 2.4), (7.5, 7.5, H + 1.2), wall))
+    p.append(box(f'{name}_hut', (3, 3, 2.6), (-7, 7, H + 1.3), trim))
+    return finish(name, p, roof=[0, H + 0.2, 0])
+
+
+def brick_a():
+    return _brick_building('brick_a', 19.6, 'brick', 'win_lemon', 'mortar', 'grey')
+
+
+def brick_b():
+    """Painted block (the game tints the paint per building)."""
+    return _brick_building('brick_b', 16.2, 'paint', 'win_dark', 'white', 'grey')
+
+
 for fn in (hangar, tower_glass_tall, tower_stepped, tower_round, tower_twist, tower_mid_a, tower_mid_b,
            tower_low_a, tower_low_b, bridge, lighthouse, boat_fish, boat_ferry, boat_sail, boat_speed,
            car, van, gull, palm, round_tree, pine, rock, turbine, crane, range_platform,
            cargo_ship, carrier, airliner, rock_arch, rope_bridge,
-           ped_body, ped_leg, ped_arm, bus, street_lamp, fountain, bench):
+           ped_body, ped_leg, ped_arm, bus, street_lamp, fountain, bench,
+           shop_front, traffic_light, bus_stop, post_box, litter_bin, bollard, market_stall, roof_tank, roof_aerial,
+           roof_solar, roof_garden, roof_ac, pigeon, pigeon_wing, balloon, flagpole, big_screen, street_vent, brick_a, brick_b):
     fn()
     print('built', fn.__name__)
 

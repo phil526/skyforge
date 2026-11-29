@@ -298,7 +298,7 @@ export class Workshop {
   private sparkLife: Float32Array;
   private ring: THREE.Mesh;
   private t = 0;
-  orbit = { yaw: 0.35, pitch: 0.08, dist: 5.2, ty: 1.15, tyGoal: 1.15, distGoal: 5.2 };
+  orbit = { yaw: 0.35, pitch: 0.08, dist: 5.2, ty: 1.15, tyGoal: 1.15, distGoal: 5.2, zoom: 1, zoomGoal: 1 };
   /** while true the suit-up cinematic drives the camera and the suit */
   cinematic = false;
   robotArms: RobotArm[] = [];
@@ -335,6 +335,9 @@ export class Workshop {
   private puffs = new Puffs();
   private dust: Dust;
   private beams: THREE.Mesh[] = [];
+  private rig!: THREE.Object3D;
+  private rigMats: THREE.Material[] = [];
+  private rigFade = 1;
   private weldLight = new THREE.PointLight('#bfe6ff', 0, 3.5, 2);
   private arcGlow: THREE.Sprite[] = [];
   private scanRing: THREE.Mesh[] = [];
@@ -396,6 +399,11 @@ export class Workshop {
     const statics = new THREE.Group(); s.add(statics);
     statics.add(wsProp('ws_shell'));
     const rig = wsProp('ws_rig'); s.add(rig); this.markReflect(rig);
+    // own copies of the rig's materials, so it can turn see-through when the camera looks down from above it
+    this.rig = rig;
+    rig.traverse((c) => { const m = c as THREE.Mesh; if (!m.isMesh) return;
+      const cl = (Array.isArray(m.material) ? m.material : [m.material]).map((x) => { const y = x.clone(); this.rigMats.push(y); return y; });
+      m.material = Array.isArray(m.material) ? cl : cl[0]; });
     // lamp housings + glowing bars
     for (let i = 0; i < 6; i++) {
       const x = -6 + (i % 3) * 6, z = -4 + Math.floor(i / 3) * 6;
@@ -1100,7 +1108,11 @@ export class Workshop {
   }
   private spinGoal: number | null = null;
   spinTo(a: number) { this.spinGoal = a; }
-  drag(dx: number, dy: number) { this.spinGoal = null; this.spinVel = dx * 4; this.orbit.pitch = Math.max(-0.1, Math.min(0.5, this.orbit.pitch + dy)); this.idleT = 0; if (this.showing) this.setShowOff(false); }
+  /** free camera: drag/stick turns the suit all the way round and tilts from under the boots to above the helmet */
+  drag(dx: number, dy: number) { this.spinGoal = null; this.spinVel = dx * 4; this.orbit.pitch = Math.max(-0.75, Math.min(1.3, this.orbit.pitch + dy)); this.idleT = 0; if (this.showing) this.setShowOff(false); }
+  /** zoom in (f < 1) or out (f > 1) */
+  zoomBy(f: number) { this.orbit.zoomGoal = Math.max(0.38, Math.min(1.7, this.orbit.zoomGoal * f)); this.idleT = 0; if (this.showing) this.setShowOff(false); }
+  resetView() { this.orbit.zoomGoal = 1; this.orbit.pitch = 0.08; this.spinTo(0); }
 
   resize(w: number, h: number) {
     this.camera.aspect = w / h;
@@ -1119,6 +1131,7 @@ export class Workshop {
     this.showK += ((this.showing && !this.cinematic ? 1 : 0) - this.showK) * (1 - Math.exp(-dt * 2.5));
     o.ty += (o.tyGoal - o.ty) * (1 - Math.exp(-dt * 4));
     o.dist += (o.distGoal - o.dist) * (1 - Math.exp(-dt * 4));
+    o.zoom += (o.zoomGoal - o.zoom) * (1 - Math.exp(-dt * 6));
     if (!this.cinematic) {
       if (this.spinGoal !== null) {
         let d = this.spinGoal - this.suitSpin; d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -1131,9 +1144,15 @@ export class Workshop {
       this.suit.root.rotation.y = this.suitSpin;
       const k = this.showK;
       const yaw = o.yaw + Math.sin(this.showYaw * 0.35) * 0.3 * k;
-      const pitch = o.pitch + (-0.06 - o.pitch) * k;
-      const dist = o.dist + (4.3 * S - o.dist) * k;
-      const ty = o.ty + (1.05 * S - o.ty) * k;
+      let dist = (o.dist + (4.3 * S - o.dist) * k) * o.zoom;
+      // never below the floor: the lowest tilt depends on how far away the camera is
+      const minP0 = Math.asin(Math.max(-1, Math.min(1, (0.22 - o.ty - 0.3) / dist)));
+      const pitch = Math.max(minP0, o.pitch + (-0.06 - o.pitch) * k);
+      // looking down: aim higher up the suit (the helmet) and stay under the rig's overhead ring
+      const up = Math.max(0, Math.min(1, (pitch - 0.35) / 0.8));
+      const ty = o.ty + (1.05 * S - o.ty) * k + up * 0.45 * S;
+      // and never up through the hangar roof
+      if (pitch > 0.05) dist = Math.min(dist, Math.max(1.1, (6.6 - ty - 0.3) / Math.sin(pitch)));
       const cx = Math.sin(yaw) * Math.cos(pitch) * dist;
       const cz = Math.cos(yaw) * Math.cos(pitch) * dist;
       // gentle handheld sway
@@ -1151,6 +1170,14 @@ export class Workshop {
         look.lerp(this.extras.casePos(this.glanceI), gk);
       }
       this.camera.lookAt(look);
+      // above the rig's overhead ring the rig turns see-through, so the suit stays in view from the top
+      const fadeGoal = 1 - 0.88 * Math.max(0, Math.min(1, (this.camera.position.y - 2.95) / 0.6)) * (1 - gk);
+      if (Math.abs(fadeGoal - this.rigFade) > 0.002) {
+        this.rigFade += (fadeGoal - this.rigFade) * (1 - Math.exp(-dt * 8));
+        if (Math.abs(fadeGoal - this.rigFade) < 0.004) this.rigFade = fadeGoal;
+        const see = this.rigFade < 0.995;
+        for (const m of this.rigMats) { m.transparent = see; m.opacity = this.rigFade; m.depthWrite = !see; }
+      }
       this.camera.rotateZ(Math.sin(this.t * 0.29) * 0.004);
       const fov = this.baseFov + (this.baseFov * 0.72 - this.baseFov) * gk;
       if (Math.abs(this.camera.fov - fov) > 0.01) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
