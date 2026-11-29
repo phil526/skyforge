@@ -99,7 +99,11 @@ button { font-family: inherit; color: inherit; border: 0; background: none; padd
 #painter .psw.on { transform: scale(1.25); box-shadow: 0 0 0 2px var(--yellow); }
 #painter .pshade { flex: 0 0 110px; width: 110px; margin-left: 6px; accent-color: var(--c, #cc1a1a); }
 #painter .phint { font-size: 11px; font-weight: 900; opacity: .7; }
-@media (max-height: 520px) { #painter .psw { width: 18px; height: 18px; } #painter .prow b { font-size: 14px; width: 46px; } #painter { gap: 2px; padding: 4px 6px; } }
+#painter .plk { flex: 0 0 auto; font-family: var(--comic); font-size: 14px; padding: 3px 9px; border: 2px solid var(--ink); border-radius: 8px; background: #fff; color: var(--ink); }
+#painter .lookrows { display: flex; flex-direction: column; gap: 4px; }
+@media (max-height: 520px) { #painter.mine .lookrows { flex-direction: row; overflow-x: auto; scrollbar-width: none; gap: 2px; } #painter.mine .lookrows .prow b { width: auto; margin-right: 2px; } #painter.mine .phint { display: none; } }
+#painter .plk.on { background: var(--yellow); box-shadow: 0 2px 0 var(--ink); }
+@media (max-height: 520px) { #painter .plk { font-size: 12px; padding: 2px 6px; } #painter .psw { width: 18px; height: 18px; } #painter .prow b { font-size: 14px; width: 46px; } #painter { gap: 2px; padding: 4px 6px; } }
 .opt.mark.on .n { color: var(--ink); }
 #bubble { position: absolute; max-width: 230px; padding: 8px 12px; font-weight: 800; font-size: 14px; line-height: 1.25; background: var(--white); color: var(--ink); border: 3px solid var(--ink); border-radius: 14px; box-shadow: 3px 3px 0 var(--ink); transform: translate(-50%, -100%); transition: opacity .25s; pointer-events: none; }
 #bubble::after { content: ''; position: absolute; left: 28px; bottom: -13px; border: 7px solid transparent; border-top: 9px solid var(--ink); }

@@ -95,28 +95,90 @@ def seg_ell(name, a, b, rx, ry, m, off=(0, 0, 0), grow=1.0, segs=8, rings=8):
 
 
 # ================================================================ BASE undersuit (always shown)
+# ---- Version 15: a more detailed under-suit. Ribbed flex rings, hip and shoulder actuators, knee and
+# elbow pistons, spine plates with a glow strip, and hoses down the back.
+def tube(name, pts, r, m):
+    """Hose through Blender-space points."""
+    cu = bpy.data.curves.new(name, 'CURVE')
+    cu.dimensions = '3D'
+    sp = cu.splines.new('POLY')
+    sp.points.add(len(pts) - 1)
+    for i, q in enumerate(pts):
+        sp.points[i].co = (*q, 1)
+    cu.bevel_depth = r
+    cu.bevel_resolution = 1
+    ob = bpy.data.objects.new(name, cu)
+    bpy.context.collection.objects.link(ob)
+    bpy.ops.object.select_all(action='DESELECT')
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.object.convert(target='MESH')
+    ob = bpy.context.active_object
+    ob.data.materials.clear()
+    ob.data.materials.append(m)
+    return ob
+
+
+def bend(a, b, out, n=6):
+    """Points of a hose from a to b bowing out by the vector out."""
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        k = 4 * t * (1 - t)
+        pts.append(tuple(a[j] + (b[j] - a[j]) * t + out[j] * k for j in range(3)))
+    return pts
+
+
 piece('base__suit__pelvis', [
     tbox('pel', (0.3, 0.2, 0.18), (0, 0, 1.0), D, bot=(0.7, 0.8), bevel=0.03),
     tbox('belt', (0.32, 0.22, 0.05), (0, 0, 1.08), D, bevel=0.015),
     tbox('buckle', (0.08, 0.02, 0.05), (0, -0.115, 1.08), A, bevel=0.006),
+    *[cyl('hipact', 0.055, 0.055, 0.04, (0.155 * sx, 0, 0.98), D, verts=12, rot=(0, PI / 2, 0), smooth=False) for sx in (1, -1)],
+    *[torus('hipring', 0.045, 0.008, (0.177 * sx, 0, 0.98), A, rot=(0, PI / 2, 0), maj=12, mn=4) for sx in (1, -1)],
+    *[cyl('hipglow', 0.018, 0.018, 0.01, (0.178 * sx, 0, 0.98), G, verts=8, rot=(0, PI / 2, 0), smooth=False) for sx in (1, -1)],
+    *[tbox('beltpouch', (0.06, 0.04, 0.05), (0.12 * sx, 0.06, 1.07), D, bevel=0.008) for sx in (1, -1)],
 ])
 piece('base__suit__torso', [
     tbox('waist', (0.25, 0.17, 0.22), (0, 0, 1.2), D, top=(1.15, 1.1), bevel=0.03),
     tbox('ribs', (0.38, 0.22, 0.3), (0, 0, 1.42), D, top=(1.15, 1.05), bot=(0.8, 0.9), bevel=0.04),
+    # flex rings round the waist
+    *[tbox('flex', (0.27 + k * 0.012, 0.185 + k * 0.008, 0.016), (0, 0, 1.13 + k * 0.045), D, bevel=0.007) for k in range(4)],
+    # spine plates with a glow strip down the middle
+    *[tbox('spine', (0.07, 0.03, 0.05), (0, 0.118, 1.24 + k * 0.07), S if k % 2 else D, bevel=0.008) for k in range(5)],
+    tbox('spineglow', (0.012, 0.012, 0.3), (0, 0.135, 1.38), G, bevel=0.0),
+    # hoses from the shoulders down to the belt
+    *[tube('hose', bend((0.12 * sx, 0.1, 1.56), (0.1 * sx, 0.09, 1.12), (0.05 * sx, 0.03, 0)), 0.013, D) for sx in (1, -1)],
+    *[cyl('hosecap', 0.02, 0.02, 0.03, (0.1 * sx, 0.09, 1.12), A, verts=8, smooth=False) for sx in (1, -1)],
 ])
-piece('base__suit__head', [cyl('neck', 0.065, 0.075, 0.12, (0, 0, 1.68), D, verts=10)])
+piece('base__suit__head', [
+    cyl('neck', 0.065, 0.075, 0.12, (0, 0, 1.68), D, verts=10),
+    *[torus('neckring', 0.068 + k * 0.004, 0.009, (0, 0, 1.655 + k * 0.035), D, maj=14, mn=4) for k in range(2)],
+])
 for side in ('L', 'R'):
     sx = 1 if side == 'L' else -1
     piece(f'base__suit__upperarm_{side}', [
         ell('sh', (0.08, 0.08, 0.08), (0.25 * sx, 0, 1.55), D, segs=10, rings=6),
-        seg_box('ua', (0.25 * sx, 0, 1.55), (0.31 * sx, 0, 1.25), 0.1, 0.1, D, bevel=0.03)])
+        seg_box('ua', (0.25 * sx, 0, 1.55), (0.31 * sx, 0, 1.25), 0.1, 0.1, D, bevel=0.03),
+        # shoulder actuator and an elbow piston on the back of the arm
+        cyl('shact', 0.05, 0.05, 0.03, (0.33 * sx, 0, 1.55), D, verts=12, rot=(0, PI / 2, 0), smooth=False),
+        torus('shring', 0.04, 0.007, (0.345 * sx, 0, 1.55), A, rot=(0, PI / 2, 0), maj=12, mn=4),
+        cyl('epist', 0.012, 0.012, 0.18, (0.29 * sx, 0.06, 1.36), S, verts=8, rot=(0, -0.2 * sx, 0), smooth=False),
+        cyl('epistc', 0.02, 0.02, 0.07, (0.275 * sx, 0.06, 1.44), D, verts=8, rot=(0, -0.2 * sx, 0), smooth=False)])
     piece(f'base__suit__forearm_{side}', [
         ell('elb', (0.06, 0.06, 0.06), (0.31 * sx, 0, 1.25), D, segs=10, rings=6),
-        seg_box('fa', (0.31 * sx, 0, 1.25), (0.33 * sx, 0, 0.99), 0.085, 0.085, D, bevel=0.025)])
-    piece(f'base__suit__thigh_{side}', [seg_box('th', (0.11 * sx, 0, 0.98), (0.12 * sx, 0, 0.56), 0.15, 0.15, D, bot=(0.8, 0.8), bevel=0.03)])
+        seg_box('fa', (0.31 * sx, 0, 1.25), (0.33 * sx, 0, 0.99), 0.085, 0.085, D, bevel=0.025),
+        *[torus('wring', 0.05, 0.008, (0.325 * sx, 0, 1.02 + k * 0.03), D, maj=12, mn=4) for k in range(2)]])
+    piece(f'base__suit__thigh_{side}', [
+        seg_box('th', (0.11 * sx, 0, 0.98), (0.12 * sx, 0, 0.56), 0.15, 0.15, D, bot=(0.8, 0.8), bevel=0.03),
+        # side hose and a knee piston at the back of the thigh
+        tube('thhose', bend((0.17 * sx, 0.02, 0.94), (0.175 * sx, 0.02, 0.62), (0.03 * sx, 0, 0)), 0.011, D),
+        cyl('kpist', 0.014, 0.014, 0.2, (0.115 * sx, 0.075, 0.7), S, verts=8, smooth=False),
+        cyl('kpistc', 0.022, 0.022, 0.09, (0.113 * sx, 0.075, 0.8), D, verts=8, smooth=False)])
     piece(f'base__suit__shin_{side}', [
         ell('knee', (0.065, 0.065, 0.065), (0.12 * sx, 0, 0.56), D, segs=10, rings=6),
-        seg_box('sh', (0.12 * sx, 0, 0.56), (0.13 * sx, 0, 0.15), 0.12, 0.12, D, bot=(0.75, 0.75), bevel=0.025)])
+        seg_box('sh', (0.12 * sx, 0, 0.56), (0.13 * sx, 0, 0.15), 0.12, 0.12, D, bot=(0.75, 0.75), bevel=0.025),
+        *[torus('kring', 0.07 + k * 0.002, 0.009, (0.12 * sx, 0, 0.6 - k * 0.04), D, maj=14, mn=4) for k in range(2)],
+        cyl('calfglow', 0.008, 0.008, 0.16, (0.125 * sx, 0.062, 0.36), G, verts=6, smooth=False)])
 
 # ================================================================ HELMETS (segment: head)
 H = Vector((0, 0, 1.81))

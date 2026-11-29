@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { input, Action } from './input';
 import { sfx } from './audio';
-import { loadSuitLibrary, Suit, suitTime } from './suit';
+import { loadSuitLibrary, Suit, suitTime, FINISHES, DECALS, Finish, DecalKind, setSuitEnv } from './suit';
 import { Post, makeFx } from './post';
 import { loadProps } from './props';
 import { loadWorkshopProps } from './wsprops';
@@ -90,6 +90,9 @@ let scale = store.get<number>('scale', 1);
 let markPaints = store.get<Record<string, string>>('markPaints', {});
 let customPaints = store.get<Record<string, Paint>>('customPaints', {});
 let best = store.get<Record<string, number>>('best', {});
+// every Mark also keeps its own finish and stickers
+interface Look { finish: Finish; decal: DecalKind }
+let looks = store.get<Record<string, Look>>('looks', {});
 
 // ------------------------------------------------------------------ title / loading
 const title = el('div', '', '', document.body); title.id = 'title';
@@ -131,6 +134,24 @@ function loadCustom(from?: string) {
   Object.assign(PAINTS.custom, saved || PAINTS[from && from !== 'custom' ? from : 'skyforge'] || PAINTS.skyforge);
 }
 if (loadout.paint === 'custom') loadCustom();
+const lookOf = (key = markKey()): Look => Object.assign({ finish: 'gloss', decal: 'number' } as Look, looks[key]);
+const markLabel = (key = markKey()) => key === 'guardian' ? 'G' : key.replace('mk', '');
+const PLAYER_NAME = () => PLAYER.toUpperCase();
+/** put this Mark's finish and stickers on a suit */
+function dressLook(suit: Suit, key = markKey()) {
+  const lk = lookOf(key);
+  suit.setFinish(lk.finish);
+  suit.setDecal(lk.decal, markLabel(key), PLAYER_NAME());
+}
+function setLook(k: keyof Look, v: string) {
+  const lk = { ...lookOf(), [k]: v } as Look;
+  looks = { ...looks, [markKey()]: lk }; store.set('looks', looks);
+  if (k === 'finish') ws.suit.setFinish(lk.finish); else ws.suit.setDecal(lk.decal, markLabel(), PLAYER_NAME());
+  sfx.chime([700, 1050], 0.05, 0.12);
+}
+const LOOK_ROWS: { key: keyof Look; name: string; opts: { id: string; name: string }[] }[] = [
+  { key: 'finish', name: 'Finish', opts: FINISHES }, { key: 'decal', name: 'Stickers', opts: DECALS },
+];
 
 // ---- the colour picker for "My colours": main, second, trim and glow, each with a shade slider
 const PAINT_ROWS: { key: 'primary' | 'secondary' | 'accent' | 'glow'; name: string }[] = [
@@ -151,12 +172,25 @@ function setPaintColour(key: typeof PAINT_ROWS[number]['key'], h: number, s: num
   const sw = document.getElementById('customsw');
   if (sw) sw.querySelectorAll('span').forEach((sp, i) => { sp.style.background = [c.primary, c.secondary, c.accent, c.glow][i]; });
 }
+const painterRows = () => LOOK_ROWS.length + (loadout.paint === 'custom' ? PAINT_ROWS.length : 0);
 function renderPainter() {
-  const show = TABS[tabIdx].id === 'paint' && loadout.paint === 'custom';
+  const show = TABS[tabIdx].id === 'paint';
   painter.classList.toggle('hide', !show);
+  painter.classList.toggle('mine', loadout.paint === 'custom');
   if (!show) { painterRow = -1; return; }
+  if (painterRow >= painterRows()) painterRow = painterRows() - 1;
   painter.innerHTML = '';
-  PAINT_ROWS.forEach((r, ri) => {
+  const lk = lookOf();
+  const lookWrap = el('div', 'lookrows', '', painter);
+  LOOK_ROWS.forEach((r, ri) => {
+    const row = el('div', 'prow look' + (ri === painterRow ? ' sel' : ''), `<b>${r.name}</b>`, lookWrap);
+    for (const o of r.opts) {
+      const b = el('button', 'plk' + (lk[r.key] === o.id ? ' on' : ''), o.name, row);
+      b.onclick = () => { sfx.click(); painterRow = ri; setLook(r.key, o.id); renderPainter(); };
+    }
+  });
+  if (loadout.paint === 'custom') PAINT_ROWS.forEach((r, i) => {
+    const ri = i + LOOK_ROWS.length;
     const cur = paintHSL(PAINTS.custom[r.key]);
     const row = el('div', 'prow' + (ri === painterRow ? ' sel' : ''), `<b>${r.name}</b>`, painter);
     SWATCHES.forEach(([hue, sat]) => {
@@ -173,12 +207,19 @@ function renderPainter() {
     sl.oninput = () => { const c2 = paintHSL(PAINTS.custom[r.key]); painterRow = ri; setPaintColour(r.key, c2.h, c2.s, +sl.value / 100); sl.style.setProperty('--c', PAINTS.custom[r.key]); };
     sl.onchange = () => renderPainter();
   });
-  el('div', 'phint', input.lastDevice === 'pad' ? '↕ row · ↔ colour · LB / RB shade' : 'Tap a colour, slide for lighter or darker', painter);
+  if (loadout.paint === 'custom') el('div', 'phint', input.lastDevice === 'pad' ? '↕ row · ↔ colour · LB / RB shade' : 'Tap a colour, slide for lighter or darker', painter);
 }
 /** controller: move along the picker */
 function painterAct(a: string) {
   if (painterRow < 0) return false;
-  const r = PAINT_ROWS[painterRow], cur = paintHSL(PAINTS.custom[r.key]);
+  if (painterRow < LOOK_ROWS.length) {
+    if (a !== 'left' && a !== 'right') return false;
+    const r = LOOK_ROWS[painterRow], lk = lookOf();
+    const i = Math.max(0, r.opts.findIndex((o) => o.id === lk[r.key]));
+    sfx.click(); setLook(r.key, r.opts[(i + (a === 'right' ? 1 : -1) + r.opts.length) % r.opts.length].id); renderPainter();
+    return true;
+  }
+  const r = PAINT_ROWS[painterRow - LOOK_ROWS.length], cur = paintHSL(PAINTS.custom[r.key]);
   if (a === 'left' || a === 'right') {
     let i = SWATCHES.findIndex(([hue, sat]) => sat > 0 && cur.s >= 0.08 && Math.abs(((cur.h * 360 - hue + 540) % 360) - 180) < 8);
     if (i < 0) i = SWATCHES.findIndex(([, sat]) => sat <= 0 && cur.s < 0.08 && Math.abs(cur.l - (sat === 0 ? 0.93 : sat === -1 ? 0.55 : 0.12)) < 0.2);
@@ -288,6 +329,7 @@ function setScale(s: number) {
 
 function applyPart(slot: SlotId, id: string) {
   if (loadout[slot] === id) return;
+  const keyBefore = markKey();
   if (slot === 'paint') {
     if (id === 'custom') loadCustom(loadout.paint);
     markPaints = { ...markPaints, [markKey()]: id }; store.set('markPaints', markPaints);
@@ -295,6 +337,11 @@ function applyPart(slot: SlotId, id: string) {
   loadout = { ...loadout, [slot]: id };
   ws.suit.setPart(slot, id, true);
   if (slot === 'paint') { sfx.chime([700, 1050], 0.05, 0.12); }
+  if (markKey() !== keyBefore) {
+    if (!looks[markKey()]) { looks = { ...looks, [markKey()]: lookOf(keyBefore) }; store.set('looks', looks); }
+    dressLook(ws.suit);
+  }
+  if (slot === 'helmet') setTimeout(() => ws.suit.powerVisor(), 700);
   const o = optionOf(slot, id);
   const st = computeStats(loadout, scale);
   const lines: [string, string][] = [];
@@ -313,6 +360,8 @@ function applyPreset(id: string) {
   if (loadout.paint === 'custom') { const keep = customPaints[p.id]; Object.assign(PAINTS.custom, keep || PAINTS[p.loadout.paint]); }
   setScale(p.scale || 1);
   ws.suit.setLoadout(loadout, true);
+  dressLook(ws.suit);
+  setTimeout(() => ws.suit.powerVisor(), 800);
   sfx.whirr(0.5);
   say(p.id === 'guardian' ? 'The Guardian MK! Biggest suit we have. Careful, it is heavy!' : `${p.name} ${p.tag} coming right up!`, 3, 'r_' + p.id);
   ws.rivetMood('happy', 2.5);
@@ -809,9 +858,12 @@ function startFlight(id: MissionId) {
   flightSuit = new Suit();
   flightSuit.setLoadout(loadout);
   flightSuit.root.scale.setScalar(scale);
+  dressLook(flightSuit);
+  flightSuit.soot = ws.suit.soot;
   flightSuit.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.ShaderMaterial).isShaderMaterial) m.castShadow = true; });
   world!.setSky(skyId);
   sfx.setRain(world!.env.p.rain);
+  { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : '#3e5560'); }
   pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
   pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
   mission = new Mission(id, world!, flightScene, pilot);
@@ -843,7 +895,9 @@ function disposeFlight() {
 }
 
 function endFlight() {
+  const soot = flightSuit ? flightSuit.soot : 0;
   disposeFlight();
+  workshopEnv();
   sfx.music('workshop', { fade: 1.5 }); sfx.musicLevel(1);
   hud.classList.add('hide');
   showTouch(false);
@@ -851,13 +905,18 @@ function endFlight() {
   // rebuild the workshop suit fully dressed
   ws.suit.stripAll();
   ws.suit.setLoadout(loadout);
+  dressLook(ws.suit);
+  ws.suit.soot = soot;
   ws.suit.setPose('stand');
   enterWorkshop();
+  // the wash arms rinse the soot off after a moment
+  if (soot > 0.05) setTimeout(() => { if (screen === 'workshop') { ws.suit.washClean(); sfx.whirr(0.4); } }, 2600);
   const bi = Math.floor(Math.random() * 3);
   say(['Welcome back! Want to try a different suit?', 'Nice flying! Swap some parts and go again?', 'That was awesome! What shall we build next?'][bi], 4, 'r_back' + (bi + 1));
   sfx.ambienceOff(); hangarSounds();
 }
 
+function workshopEnv() { setSuitEnv('#c9d4e2', '#fff0d6', '#3a3c43'); }
 function enterWorkshop() {
   screen = 'workshop';
   wsUI.classList.remove('hide');
@@ -937,8 +996,8 @@ function step(dt: number) {
   if (screen === 'workshop' || screen === 'missions' || screen === 'postcards' || screen === 'suitup') {
     if (screen === 'workshop') {
       for (const a of acts) {
-        const painting = TABS[tabIdx].id === 'paint' && loadout.paint === 'custom';
-        if (painting && a === 'down' && painterRow < PAINT_ROWS.length - 1) { sfx.click(); painterRow++; renderPainter(); continue; }
+        const painting = TABS[tabIdx].id === 'paint';
+        if (painting && a === 'down' && painterRow < painterRows() - 1) { sfx.click(); painterRow++; renderPainter(); continue; }
         if (painting && a === 'up' && painterRow >= 0) { sfx.click(); painterRow--; renderPainter(); continue; }
         if (painting && painterAct(a)) continue;
         if (a === 'up') { sfx.click(); selectTab(tabIdx - 1); }
@@ -997,6 +1056,9 @@ function step(dt: number) {
     if (screen === 'flight' || screen === 'results') {
       pilot.fire(screen === 'flight' && input.state.fire);
       pilot.update(dt, world.boxes);
+      { const fs = flightSuit!;
+        if (screen === 'flight' && !pilot.landed) fs.soot = Math.min(1, fs.soot + dt * (0.003 + (pilot.boosting ? 0.014 : 0)));
+        fs.wet += ((world.env.p.rain ? 1 : 0) - fs.wet) * (1 - Math.exp(-dt * (world.env.p.rain ? 0.25 : 0.05))); }
       flightSuit!.update(dt);
       world.update(dt, flightCam, pilot.pos, pilot.vel);
       world.cityLife.screenCam(renderer, pilot.pos);
@@ -1068,6 +1130,8 @@ async function boot() {
   ws.labelFor = (slot) => optionOf(slot, loadout[slot]).name;
   setScale(scale);
   ws.suit.setLoadout(loadout);
+  dressLook(ws.suit);
+  workshopEnv();
   resize();
   titleStatus.textContent = 'Building the islands…';
   await new Promise((r) => setTimeout(r, 30));

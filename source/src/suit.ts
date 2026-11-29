@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import glbB64 from '../assets/models/suit_parts.glb';
+import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
+import glbB64 from '../assets/models/q/suit_parts.glb';
 import jointsJson from '../assets/models/suit_joints.json';
 import { Loadout, PAINTS, SlotId } from './parts';
 
@@ -18,6 +20,7 @@ function b64ToBuf(b64: string) {
 export async function loadSuitLibrary(): Promise<void> {
   if (library) return;
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  dequantize(gltf.scene);
   const map: PieceMap = new Map();
   for (const child of [...gltf.scene.children]) {
     const [slot, option, seg] = child.name.split('__');
@@ -85,60 +88,207 @@ export const suitTime = { value: 0 };
 export const GLOW_HDR = 3.2;
 const FLAME_HDR = 1.5;
 
-/** Shiny comic paint: hard white glint, a chrome-like horizon band in the reflection and a rim light. */
-// Paint sweep: a line moving down the suit; above it the new colours, below it the old ones (uPrev).
-function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number }) {
+/** Sky colours the suit reflects (set by the flight sky and the workshop). */
+export const suitEnv = {
+  top: { value: new THREE.Color('#7fb4f0') }, hor: { value: new THREE.Color('#f4efe6') }, gnd: { value: new THREE.Color('#5a5650') },
+};
+export function setSuitEnv(top: THREE.ColorRepresentation, hor: THREE.ColorRepresentation, gnd: THREE.ColorRepresentation) {
+  suitEnv.top.value.set(top); suitEnv.hor.value.set(hor); suitEnv.gnd.value.set(gnd);
+}
+
+export type Finish = 'gloss' | 'chrome' | 'matte' | 'carbon';
+export const FINISHES: { id: Finish; name: string }[] = [
+  { id: 'gloss', name: 'Gloss' }, { id: 'chrome', name: 'Chrome' }, { id: 'matte', name: 'Matte' }, { id: 'carbon', name: 'Carbon' },
+];
+const FINISH_NUM: Record<Finish, number> = { gloss: 0, chrome: 1, matte: 2, carbon: 3 };
+
+/** Per-suit shader inputs: finish, weathering, the energy pulse and the wash line. */
+interface LookU {
+  uFinish: { value: number }; uSoot: { value: number }; uWet: { value: number }; uCleanY: { value: number };
+  uRootInv: { value: THREE.Matrix4 }; uGlowC: { value: THREE.Color }; uBoost: { value: number }; uDetail: { value: number };
+}
+function makeLook(): LookU {
+  return {
+    uFinish: { value: 0 }, uSoot: { value: 0 }, uWet: { value: 0 }, uCleanY: { value: 1e4 },
+    uRootInv: { value: new THREE.Matrix4() }, uGlowC: { value: new THREE.Color('#40f2ff') }, uBoost: { value: 0 }, uDetail: { value: 1 },
+  };
+}
+
+// small GLSL kit: hash noise, triplanar panel lines with bolts, carbon weave, sky reflection
+const SUIT_GLSL = `
+float sfH(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float sfN(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(sfH(i), sfH(i + vec3(1,0,0)), f.x), mix(sfH(i + vec3(0,1,0)), sfH(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(sfH(i + vec3(0,0,1)), sfH(i + vec3(1,0,1)), f.x), mix(sfH(i + vec3(0,1,1)), sfH(i + vec3(1,1,1)), f.x), f.y), f.z); }
+// x = groove, y = bolt head, z = bolt ring
+vec3 sfGrid(vec2 uv, float seed){
+  vec2 g = uv * vec2(6.5, 8.5);
+  g.x += step(0.5, fract(floor(g.y) * 0.5)) * 0.5;
+  vec2 cell = floor(g); vec2 f = fract(g) - 0.5;
+  vec2 fw = fwidth(g);
+  vec2 d = 0.5 - abs(f);
+  float wid = 0.022;
+  float line = max(1.0 - smoothstep(wid, wid + fw.x * 1.2, d.x), 1.0 - smoothstep(wid, wid + fw.y * 1.2, d.y));
+  vec2 bc = (abs(f) - vec2(0.39, 0.36)) / vec2(1.0, 1.31);
+  float bd = length(bc);
+  float on = step(0.55, sfH(vec3(cell, seed)));
+  float fb = max(fw.x, fw.y);
+  float head = on * (1.0 - smoothstep(0.028, 0.028 + fb, bd));
+  float ring = on * (1.0 - smoothstep(0.045, 0.045 + fb, bd)) - head;
+  float fade = 1.0 - smoothstep(0.12, 0.3, fb);
+  return vec3(line, head, ring) * fade;
+}
+vec3 sfPanels(vec3 p, vec3 n){
+  vec3 w = pow(abs(n), vec3(6.0)); w /= (w.x + w.y + w.z + 1e-4);
+  return sfGrid(p.zy, 1.0) * w.x + sfGrid(p.xz, 2.0) * w.y + sfGrid(p.xy, 3.0) * w.z;
+}
+float sfWeave(vec3 p, vec3 n){
+  vec3 w = pow(abs(n), vec3(6.0)); w /= (w.x + w.y + w.z + 1e-4);
+  vec2 uv = (p.zy * w.x + p.xz * w.y + p.xy * w.z) * 55.0;
+  vec2 c = floor(uv); vec2 f = fract(uv);
+  float dir = mod(c.x + c.y, 2.0);
+  float t = mix(f.x, f.y, dir);
+  float fade = 1.0 - smoothstep(0.25, 0.6, max(fwidth(uv.x), fwidth(uv.y)));
+  return mix(0.5, 0.25 + 0.75 * sin(t * 3.14159), fade);
+}
+vec3 sfSky(vec3 r, vec3 top, vec3 hor, vec3 gnd, float sharp){
+  float y = r.y;
+  vec3 up = mix(hor, top, smoothstep(0.0, mix(0.6, 0.25, sharp), y));
+  vec3 dn = mix(hor * 0.7, gnd, smoothstep(0.0, mix(0.25, 0.04, sharp), -y));
+  vec3 c = mix(dn, up, smoothstep(-0.01 - 0.05 * (1.0 - sharp), 0.01 + 0.05 * (1.0 - sharp), y));
+  return c + vec3(0.6) * sharp * (1.0 - smoothstep(0.0, 0.03, abs(y - 0.02)));
+}
+`;
+
+/**
+ * Comic paint on the suit: toon colour plus, by kind (0 = armour plates, 1 = under-suit):
+ * panel grooves and bolts, a finish (gloss / chrome / matte / carbon), a reflection of the sky,
+ * energy lines pulsing out from the core, soot and rain, the paint sweep and the wash line.
+ */
+function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number }, look: LookU, kind: number) {
   m.userData.prev = new THREE.Color();
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uGloss = { value: gloss };
     sh.uniforms.uSweepY = sweepY;
     sh.uniforms.uPrev = { value: m.userData.prev };
-    sh.vertexShader = 'varying float vWY;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n vWY = (modelMatrix * vec4(transformed, 1.0)).y;');
-    sh.fragmentShader = 'uniform float uGloss; uniform float uSweepY; uniform vec3 uPrev; varying float vWY;\n' + sh.fragmentShader
-      .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix(uPrev, diffuseColor.rgb, step(uSweepY, vWY));')
+    sh.uniforms.uTime = suitTime;
+    sh.uniforms.uSkyTop = suitEnv.top; sh.uniforms.uSkyHor = suitEnv.hor; sh.uniforms.uSkyGnd = suitEnv.gnd;
+    Object.assign(sh.uniforms, look);
+    sh.vertexShader = 'varying float vWY; varying vec3 vLP; varying vec3 vLN; varying vec3 vRP; uniform mat4 uRootInv;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+      vec4 sfW = modelMatrix * vec4(transformed, 1.0); vWY = sfW.y; vRP = (uRootInv * sfW).xyz; vLP = transformed; vLN = objectNormal;`);
+    sh.fragmentShader = `uniform float uGloss; uniform float uSweepY; uniform vec3 uPrev; uniform float uTime; uniform vec3 uSkyTop; uniform vec3 uSkyHor; uniform vec3 uSkyGnd;
+      uniform float uFinish; uniform float uSoot; uniform float uWet; uniform float uCleanY; uniform vec3 uGlowC; uniform float uBoost; uniform float uDetail;
+      varying float vWY; varying vec3 vLP; varying vec3 vLN; varying vec3 vRP;
+      ${SUIT_GLSL}\n` + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        diffuseColor.rgb = mix(uPrev, diffuseColor.rgb, step(uSweepY, vWY));
+        float fChrome = step(0.5, uFinish) * step(uFinish, 1.5), fMatte = step(1.5, uFinish) * step(uFinish, 2.5), fCarbon = step(2.5, uFinish);
+        vec3 pn = ${kind === 0 ? 'sfPanels(vLP, normalize(vLN)) * uDetail' : 'vec3(0.0)'};
+        // carbon weave on the white and grey parts
+        float wv = sfWeave(vLP, normalize(vLN));
+        float carb = fCarbon * ${kind === 1 ? '1.0' : gloss < 0.8 ? '1.0' : '0.0'};
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.07, 0.075, 0.085) + diffuseColor.rgb * 0.06 + vec3(0.11) * wv, carb);
+        diffuseColor.rgb *= 1.0 - 0.5 * pn.x;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92), pn.y * 0.55);
+        diffuseColor.rgb *= 1.0 - 0.45 * pn.z;
+        // weathering: soot round the nozzles and feet, dust, washed off above the clean line
+        float sn = sfN(vLP * 22.0) * 0.6 + sfN(vLP * 61.0) * 0.4;
+        float sootMask = smoothstep(0.8, 0.15, vRP.y) * 1.2 + smoothstep(-0.08, -0.17, vRP.z) * step(0.95, vRP.y) * step(vRP.y, 1.65) * 0.8 + 0.22;
+        float soot = clamp(uSoot * sootMask * smoothstep(0.25, 0.65, sn + uSoot * 0.25), 0.0, 1.0) * step(vWY, uCleanY);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.05, 0.05), soot * 0.85);
+        diffuseColor.rgb *= 1.0 - 0.22 * uWet;
+        diffuseColor.rgb *= 1.0 - 0.12 * fMatte * sfN(vLP * 140.0);`)
       .replace('#include <opaque_fragment>', `
       { float bd = abs(vWY - uSweepY); outgoingLight += vec3(1.6, 1.4, 1.1) * (1.0 - smoothstep(0.0, 0.035, bd)) + diffuseColor.rgb * 0.6 * (1.0 - smoothstep(0.0, 0.2, bd)) * step(vWY, uSweepY + 0.2); }
+      { float cd = abs(vWY - uCleanY); outgoingLight += vec3(0.9, 1.6, 1.9) * (1.0 - smoothstep(0.0, 0.03, cd)) * step(uCleanY, 100.0); }
       #include <opaque_fragment>`).replace('#include <opaque_fragment>', `
       {
         vec3 Nv = normalize(normal); vec3 Vv = normalize(vViewPosition);
+        float g = uGloss * (1.0 - fMatte * 0.85) * (1.0 - soot * 0.9) * (1.0 + uWet * 0.6) * mix(1.0, 0.7, carb);
         vec3 Lk = normalize(vec3(0.45, 0.8, 0.5));
-        float sp = pow(max(dot(Nv, normalize(Lk + Vv)), 0.0), 70.0);
-        outgoingLight += vec3(1.0) * smoothstep(0.5, 0.56, sp) * 0.75 * uGloss;
+        float sp = pow(max(dot(Nv, normalize(Lk + Vv)), 0.0), mix(70.0, 140.0, fChrome));
+        outgoingLight += vec3(1.0) * smoothstep(0.5, 0.56, sp) * 0.75 * g;
         vec3 Rv = reflect(-Vv, Nv);
+        vec3 Rw = inverseTransformDirection(Rv, viewMatrix);
+        float fr = pow(1.0 - max(dot(Nv, Vv), 0.0), 3.0);
+        vec3 sky = sfSky(Rw, uSkyTop, uSkyHor, uSkyGnd, fChrome);
+        // chrome: dark tinted base with a sharp mirrored sky; others: a soft sheen of the sky
+        float upR = smoothstep(-0.03, 0.06, Rw.y);
+        vec3 chromeC = mix(diffuseColor.rgb * 0.16 + uSkyGnd * 0.12, diffuseColor.rgb * 1.2 + uSkyTop * 0.12 + vec3(0.35) * (1.0 - smoothstep(0.05, 0.35, Rw.y)), upR);
+        // the room's reflections: hard light and dark bands that slide over the plates as the suit turns
+        float streak = smoothstep(-0.2, 0.2, sin(Rw.x * 5.0 + Rw.y * 9.0 + Rw.z * 3.0));
+        chromeC = mix(chromeC * 0.4, chromeC * 1.2, streak);
+        chromeC += vec3(0.9) * (1.0 - smoothstep(0.0, 0.025, abs(Rw.y - 0.015)));
+        outgoingLight = mix(outgoingLight, outgoingLight * 0.25 + chromeC, fChrome * (1.0 - soot * 0.8));
+        outgoingLight += sky * diffuseColor.rgb * (0.12 + 0.4 * fr) * g * (1.0 - fChrome) * (1.0 - fMatte);
         float band = smoothstep(-0.05, 0.05, Rv.y) - smoothstep(0.18, 0.3, Rv.y);
-        outgoingLight += diffuseColor.rgb * band * 0.22 * uGloss + vec3(0.12) * smoothstep(0.35, 0.6, Rv.y) * uGloss;
+        outgoingLight += diffuseColor.rgb * band * 0.22 * g + vec3(0.12) * smoothstep(0.35, 0.6, Rv.y) * g;
         float rim = pow(1.0 - max(dot(Nv, Vv), 0.0), 3.0);
-        outgoingLight += vec3(0.55, 0.8, 1.0) * smoothstep(0.45, 0.6, rim) * 0.35 * uGloss;
+        outgoingLight += mix(vec3(0.55, 0.8, 1.0), uSkyHor, 0.4) * smoothstep(0.45, 0.6, rim) * 0.35 * g;
+        // rain: streaks running down the plates
+        float col = floor(vLP.x * 45.0 + vLP.z * 31.0);
+        float drip = smoothstep(0.9, 1.0, fract(vLP.y * 5.0 + uTime * (0.5 + sfH(vec3(col, 1.0, 2.0)) * 0.6) + sfH(vec3(col, 3.0, 4.0))));
+        outgoingLight += vec3(0.55, 0.65, 0.75) * drip * step(0.6, sfH(vec3(col, 5.0, 6.0))) * uWet * (1.0 - fr);
+        // energy: lines through the under-suit (and faintly the grooves) pulse out from the core
+        float cd = length(vRP - vec3(0.0, 1.47, 0.15));
+        float pulse = pow(0.5 + 0.5 * sin(uTime * 2.6 - cd * 9.0), 6.0);
+        ${kind === 1 ? `
+        vec3 an = abs(normalize(vLN));
+        float ec = an.x > an.z ? vLP.z : vLP.x;
+        float ef = fract(ec * 11.0 + 0.5);
+        float el = (1.0 - smoothstep(0.035, 0.035 + fwidth(ec * 11.0) * 1.2, abs(ef - 0.5))) * step(an.y, 0.7) * uDetail;
+        outgoingLight += uGlowC * el * (0.22 + 1.2 * pulse + uBoost * 0.9) * (1.0 - soot * 0.7);` : `
+        outgoingLight += uGlowC * pn.x * pulse * pulse * 0.55 * (1.0 - soot);`}
       }
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'shiny' + gloss;
+  m.customProgramCacheKey = () => 'shiny15_' + gloss + '_' + kind;
   return m;
 }
 
-/** Visor: cyan glass with a bright glint that sweeps across every few seconds. */
-function visorMat() {
+/**
+ * Living visor: glow-colour glass with the sky reflected in it, faint HUD scan lines and a blip,
+ * a glint that sweeps across, and a flickering power-on.
+ */
+function visorMat(on: { value: number }) {
   const m = new THREE.MeshBasicMaterial({ color: '#40f2ff' });
   m.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = suitTime;
-    sh.vertexShader = 'varying vec3 vSP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vSP = position;');
-    sh.fragmentShader = 'uniform float uTime; varying vec3 vSP;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+    sh.uniforms.uTime = suitTime; sh.uniforms.uOn = on;
+    sh.uniforms.uSkyTop = suitEnv.top; sh.uniforms.uSkyHor = suitEnv.hor; sh.uniforms.uSkyGnd = suitEnv.gnd;
+    sh.vertexShader = 'varying vec3 vSP; varying vec3 vVN; varying vec3 vVP;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vSP = position; vVN = normalize(normalMatrix * normal); vVP = (modelViewMatrix * vec4(position, 1.0)).xyz;`);
+    sh.fragmentShader = `uniform float uTime; uniform float uOn; uniform vec3 uSkyTop; uniform vec3 uSkyHor; uniform vec3 uSkyGnd;
+      varying vec3 vSP; varying vec3 vVN; varying vec3 vVP;
+      ${SUIT_GLSL}\n` + sh.fragmentShader.replace('#include <opaque_fragment>', `
       float sw = fract(uTime * 0.28) * 3.0 - 1.0;
       float b = 1.0 - smoothstep(0.0, 0.035, abs(vSP.x * 2.2 + (vSP.y - 1.75) * 3.0 - sw * 1.2));
-      outgoingLight = outgoingLight * (0.75 + 0.25 * smoothstep(1.62, 1.8, vSP.y)) + vec3(2.5) * b;
+      vec3 lit = outgoingLight * (0.75 + 0.25 * smoothstep(1.62, 1.8, vSP.y));
+      // HUD: scan lines drifting up and a blip crossing the glass
+      lit *= 0.9 + 0.1 * step(0.5, fract(vSP.y * 260.0 - uTime * 1.5));
+      float blip = (1.0 - smoothstep(0.0, 0.006, abs(vSP.x - (fract(uTime * 0.35) * 0.24 - 0.12)))) * step(abs(vSP.y - 1.8), 0.012);
+      lit += vec3(1.4) * blip;
+      // the sky reflected in the glass
+      vec3 Nv = normalize(vVN); vec3 Vv = normalize(-vVP);
+      vec3 Rw = inverseTransformDirection(reflect(-Vv, Nv), viewMatrix);
+      float fr = pow(1.0 - max(dot(Nv, Vv), 0.0), 2.0);
+      lit = mix(lit, sfSky(Rw, uSkyTop, uSkyHor, uSkyGnd, 1.0) * 1.1, 0.18 + 0.4 * fr);
+      lit += vec3(2.5) * b;
+      // power-on: dark glass, a few flickers, then full glow
+      float fl = uOn >= 1.0 ? 1.0 : step(0.35, sfH(vec3(floor(uTime * 24.0), 1.0, 7.0))) * uOn;
+      outgoingLight = mix(outgoingLight * 0.08 + sfSky(Rw, uSkyTop, uSkyHor, uSkyGnd, 1.0) * 0.25, lit, fl);
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'visorsweep';
+  m.customProgramCacheKey = () => 'visor15';
   return m;
 }
 
-function makeMats(sweepY: { value: number }): SuitMats {
+function makeMats(sweepY: { value: number }, look: LookU, visorOn: { value: number }): SuitMats {
   const g = toonGradient();
-  const toon = (c: string, gloss: number) => shiny(new THREE.MeshToonMaterial({ color: c, gradientMap: g }), gloss, sweepY);
+  const toon = (c: string, gloss: number, kind = 0) => shiny(new THREE.MeshToonMaterial({ color: c, gradientMap: g }), gloss, sweepY, look, kind);
   return {
-    primary: toon('#cc1a1a', 1), secondary: toon('#f0f0f2', 0.7), accent: toon('#ff8514', 1), dark: toon('#33363f', 0.45),
+    primary: toon('#cc1a1a', 1), secondary: toon('#f0f0f2', 0.7), accent: toon('#ff8514', 1), dark: toon('#33363f', 0.45, 1),
     glow: new THREE.MeshBasicMaterial({ color: new THREE.Color('#40f2ff').multiplyScalar(GLOW_HDR) }),
-    visor: visorMat(),
+    visor: visorMat(visorOn),
     outline: new THREE.ShaderMaterial({ vertexShader: outlineVS, fragmentShader: outlineFS, side: THREE.BackSide, uniforms: { width: { value: 0.009 }, color: { value: new THREE.Color('#14161c') } } }),
   };
 }
@@ -150,10 +300,14 @@ const flameVS = `varying float vA; varying float vF; varying vec3 vL;
 const flameFS = `uniform vec3 uCol; uniform float uTime; uniform float uCore; uniform float uHot; varying float vA; varying float vF; varying vec3 vL;
   void main(){
     float flick = 0.82 + 0.18 * sin(vA * 26.0 - uTime * 46.0 + vL.x * 40.0);
-    float a = pow(1.0 - vA, 1.4) * smoothstep(0.05, 0.7, vF) * flick;
+    // ragged, licking edges: the plume breaks up into tongues toward the tip
+    float ang = atan(vL.x, vL.z);
+    float turb = 0.7 + 0.3 * sin(vA * 38.0 - uTime * 55.0 + ang * 5.0) * sin(vA * 17.0 - uTime * 31.0 - ang * 3.0);
+    float a = pow(1.0 - vA, 1.4) * smoothstep(0.05, 0.7, vF) * flick * mix(1.0, turb, smoothstep(0.15, 0.7, vA));
     // boost turns the plume hot white-blue, with bright bands (shock diamonds) running down it
     float band = uHot * 0.35 * pow(0.5 + 0.5 * sin(vA * 34.0 - uTime * 8.0), 6.0) * (1.0 - vA);
-    vec3 col = mix(uCol, vec3(1.6, 1.8, 2.4), uHot * 0.65);
+    vec3 col = mix(uCol, uCol * vec3(0.55, 0.5, 0.85), smoothstep(0.35, 1.0, vA));
+    col = mix(col, vec3(1.6, 1.8, 2.4), uHot * 0.65 * (1.0 - vA * 0.5));
     vec3 c = mix(col, vec3(2.0, 2.0, 2.1), uCore * (1.0 - vA)) + vec3(band);
     a = min(1.0, a + band);
     gl_FragColor = vec4(c * a, a);
@@ -163,6 +317,71 @@ function flameMaterial(core: number) {
     uniforms: { uCol: { value: new THREE.Color('#40e8ff').multiplyScalar(FLAME_HDR) }, uTime: suitTime, uCore: { value: core }, uHot: { value: 0 } },
     vertexShader: flameVS, fragmentShader: flameFS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   });
+}
+
+let haloTex: THREE.Texture | null = null;
+function haloTexture() {
+  if (haloTex) return haloTex;
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  haloTex = new THREE.CanvasTexture(c);
+  return haloTex;
+}
+
+// ------------------------------------------------------------------ decals (stickers projected onto the armour)
+export type DecalKind = 'none' | 'number' | 'stars' | 'bolts' | 'stripes' | 'name';
+export const DECALS: { id: DecalKind; name: string }[] = [
+  { id: 'none', name: 'None' }, { id: 'number', name: 'Number' }, { id: 'stars', name: 'Stars' },
+  { id: 'bolts', name: 'Bolts' }, { id: 'stripes', name: 'Stripes' }, { id: 'name', name: 'Name' },
+];
+type Pic = 'num' | 'star' | 'bolt' | 'stripe' | 'name';
+interface DecalSpec { slot: SlotId; from: [number, number, number]; dir: [number, number, number]; w: number; h: number; pic: Pic; roll?: number; col: 'secondary' | 'accent' }
+const SIDE = (x: number, y: number, slot: SlotId, w: number, h: number, pic: Pic, col: DecalSpec['col'], roll = 0, dy = -0.35): DecalSpec[] => [
+  { slot, from: [x, y, 0], dir: [-1, dy, 0], w, h, pic, col, roll },
+  { slot, from: [-x, y, 0], dir: [1, dy, 0], w, h, pic, col, roll },
+];
+const DECAL_SPECS: Record<DecalKind, DecalSpec[]> = {
+  none: [],
+  number: SIDE(0.75, 1.76, 'chest', 0.13, 0.13, 'num', 'secondary'),
+  stars: [...SIDE(0.75, 1.76, 'chest', 0.1, 0.1, 'star', 'accent'), { slot: 'chest', from: [0.1, 1.5, 0.7], dir: [0, 0, -1], w: 0.075, h: 0.075, pic: 'star', col: 'accent' }],
+  bolts: [...SIDE(0.75, 1.76, 'chest', 0.1, 0.11, 'bolt', 'accent'), { slot: 'legs', from: [0.12, 0.8, 0.7], dir: [0, 0, -1], w: 0.1, h: 0.14, pic: 'bolt', col: 'accent' }, { slot: 'legs', from: [-0.12, 0.8, 0.7], dir: [0, 0, -1], w: 0.1, h: 0.14, pic: 'bolt', col: 'accent' }],
+  stripes: [{ slot: 'helmet', from: [0, 2.4, -0.02], dir: [0, -1, 0], w: 0.13, h: 0.42, pic: 'stripe', col: 'accent' }, { slot: 'legs', from: [0.12, 0.78, 0.7], dir: [0, 0, -1], w: 0.08, h: 0.36, pic: 'stripe', col: 'accent' }, { slot: 'legs', from: [-0.12, 0.78, 0.7], dir: [0, 0, -1], w: 0.08, h: 0.36, pic: 'stripe', col: 'accent' }],
+  name: [...SIDE(0.75, 1.76, 'chest', 0.13, 0.13, 'num', 'secondary'), { slot: 'legs', from: [0.12, 0.82, 0.7], dir: [0, 0, -1], w: 0.15, h: 0.045, pic: 'name', col: 'secondary' }, { slot: 'legs', from: [-0.12, 0.82, 0.7], dir: [0, 0, -1], w: 0.15, h: 0.045, pic: 'name', col: 'secondary' }],
+};
+const decalTex = new Map<string, THREE.Texture>();
+/** white artwork with a black comic outline; the material tints it */
+function decalTexture(pic: Pic, label: string) {
+  const key = pic + ':' + label;
+  if (decalTex.has(key)) return decalTex.get(key)!;
+  const wide = pic === 'name';
+  const c = document.createElement('canvas'); c.width = wide ? 512 : 256; c.height = wide ? 154 : 256;
+  const g = c.getContext('2d')!;
+  g.lineJoin = 'round'; g.strokeStyle = '#111317'; g.fillStyle = '#ffffff';
+  const W = c.width, H = c.height;
+  const ink = (path: () => void, lw: number) => { g.beginPath(); path(); g.lineWidth = lw; g.stroke(); g.fill(); };
+  if (pic === 'num' || pic === 'name') {
+    const txt = pic === 'num' ? label : label.toUpperCase();
+    g.font = `900 ${pic === 'num' ? (txt.length > 1 ? 150 : 200) : 118}px Impact, "Arial Black", sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    const sx = pic === 'name' ? Math.min(1, (W - 30) / g.measureText(txt).width) : 1;
+    g.save(); g.translate(W / 2, H / 2 + 6); g.scale(sx, 1);
+    g.lineWidth = pic === 'num' ? 26 : 20; g.strokeText(txt, 0, 0); g.fillText(txt, 0, 0); g.restore();
+  } else if (pic === 'star') {
+    ink(() => { for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 46 : 112; g.lineTo(128 + Math.cos(a) * r, 136 + Math.sin(a) * r); } g.closePath(); }, 18);
+  } else if (pic === 'bolt') {
+    const pts = [[150, 14], [62, 140], [118, 140], [92, 242], [196, 104], [138, 104], [176, 14]];
+    ink(() => { pts.forEach(([x, y]) => g.lineTo(x, y)); g.closePath(); }, 16);
+  } else {
+    // two racing stripes with a thin line between
+    g.lineWidth = 12;
+    for (const x of [44, 160]) { g.beginPath(); g.rect(x, 6, 52, 244); g.stroke(); g.fill(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  decalTex.set(key, t);
+  return t;
 }
 
 // ------------------------------------------------------------------ attach points (glTF coords, see suit_parts.py)
@@ -234,7 +453,9 @@ export class Suit {
   joints: Joints = {};
   /** world height of the paint-sweep line (far below = finished) */
   sweepY = { value: -1e4 };
-  mats = makeMats(this.sweepY);
+  look = makeLook();
+  visorOn = { value: 1 };
+  mats = makeMats(this.sweepY, this.look, this.visorOn);
   current: Partial<Record<SlotId, string>> = {};
   private sweep: { t: number; dur: number; top: number; bot: number; id: string; glowSet: boolean } | null = null;
   /** when set, animated part changes are handed to it (the workshop's robot arms); return false to fly in */
@@ -250,6 +471,23 @@ export class Suit {
   outline = true;
   muzzleObj = new THREE.Object3D();
   onSnap: ((worldPos: THREE.Vector3, slot: SlotId) => void) | null = null;
+  // Version 15 looks
+  finish: Finish = 'gloss';
+  decal: DecalKind = 'none';
+  decalLabel = '1';
+  /** soot from the thrusters (0..1) and rain on the armour (0..1) */
+  soot = 0;
+  wet = 0;
+  private decalMeshes: THREE.Mesh[] = [];
+  private decalMats: { m: THREE.MeshToonMaterial; col: DecalSpec['col'] }[] = [];
+  private visorT = 1;
+  private wash: { t: number; top: number; bot: number } | null = null;
+  private gimbal = new THREE.Vector2();
+  private gimbalGoal = new THREE.Vector2();
+  private halos: THREE.Sprite[] = [];
+  private glowHex = PAINTS.skyforge.glow;
+  /** extra glow (charging the big laser etc.) */
+  glowMul = 1;
 
   constructor() {
     const J = jointsJson as Record<string, { pos: number[]; parent: string | null }>;
@@ -312,8 +550,95 @@ export class Suit {
     this.mats.glow.color.set(p.glow).multiplyScalar(GLOW_HDR); this.mats.visor.color.set(p.glow);
     (this.flameMat.uniforms.uCol.value as THREE.Color).set(p.glow).multiplyScalar(FLAME_HDR);
     (this.flameCore.uniforms.uCol.value as THREE.Color).set(p.glow).multiplyScalar(FLAME_HDR);
+    this.look.uGlowC.value.set(p.glow).multiplyScalar(1.4);
+    this.glowHex = p.glow;
+    for (const h of this.halos) h.material.color.set(p.glow);
+    this.tintDecals();
     this.current.paint = id;
   }
+
+  private tintDecals() {
+    const p = PAINTS[this.current.paint || 'skyforge'] || PAINTS.skyforge;
+    for (const d of this.decalMats) {
+      let c = d.col === 'accent' ? p.accent : p.secondary;
+      // keep stickers readable: white on a white suit turns dark instead
+      if (d.col === 'secondary' && new THREE.Color(p.secondary).getHSL({ h: 0, s: 0, l: 0 }).l > 0.8 && new THREE.Color(p.primary).getHSL({ h: 0, s: 0, l: 0 }).l > 0.8) c = p.dark;
+      d.m.color.set(c);
+    }
+  }
+
+  setFinish(f: Finish) { this.finish = f; this.look.uFinish.value = FINISH_NUM[f] ?? 0; }
+
+  /** Stickers: projected onto the armour where the rays from the spec hit it. label = the Mark number or the name. */
+  setDecal(kind: DecalKind, label = this.decalLabel, nameLabel = 'RONNIE') {
+    this.decal = kind; this.decalLabel = label; this.nameLabel = nameLabel;
+    this.rebuildDecals();
+  }
+  private nameLabel = 'RONNIE';
+
+  private rebuildDecals() {
+    for (const d of this.decalMeshes) { d.removeFromParent(); d.geometry.dispose(); }
+    for (const d of this.decalMats) d.m.dispose();
+    this.decalMeshes = []; this.decalMats = [];
+    const specs = DECAL_SPECS[this.decal] || [];
+    if (!specs.length) return;
+    // project in the rest pose so the rays line up with the parts
+    const saved = Object.values(this.joints).map((j) => j.rotation.clone());
+    for (const j of Object.values(this.joints)) j.rotation.set(0, 0, 0);
+    this.root.updateWorldMatrix(true, true);
+    const rc = new THREE.Raycaster();
+    const helper = new THREE.Object3D();
+    const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion());
+    for (const sp of specs) {
+      const targets: THREE.Mesh[] = [];
+      for (const part of this.parts.get(sp.slot) || []) part.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.material !== this.mats.outline && m.material !== this.mats.glow && m.material !== this.mats.visor) targets.push(m); });
+      if (!targets.length) continue;
+      const from = new THREE.Vector3(...sp.from).applyMatrix4(this.root.matrixWorld);
+      const dir = new THREE.Vector3(...sp.dir).applyQuaternion(rootQ).normalize();
+      rc.set(from, dir); rc.far = 2 * this.root.scale.x;
+      const hit = rc.intersectObjects(targets, false)[0];
+      if (!hit || !hit.face) continue;
+      const mesh = hit.object as THREE.Mesh;
+      const n = hit.face.normal.clone().transformDirection(mesh.matrixWorld);
+      // face the decal back along the ray (blend with the surface normal so it sits flat on the plate)
+      const look = dir.clone().negate().lerp(n, 0.5).normalize();
+      helper.position.copy(hit.point);
+      helper.up.set(0, 1, 0).applyQuaternion(rootQ);
+      if (Math.abs(look.dot(helper.up)) > 0.9) helper.up.set(0, 0, -1).applyQuaternion(rootQ);
+      helper.lookAt(hit.point.clone().add(look));
+      if (sp.roll) helper.rotateZ(sp.roll);
+      const S = this.root.scale.x;
+      // the left side reads back to front unless the artwork is mirrored for it
+      const g = new DecalGeometry(mesh, hit.point, helper.rotation, new THREE.Vector3(sp.w * S, sp.h * S, 0.14 * S));
+      if (!g.getAttribute('position') || g.getAttribute('position').count === 0) { g.dispose(); continue; }
+      g.applyMatrix4(mesh.matrixWorld.clone().invert());
+      const label = sp.pic === 'name' ? this.nameLabel : this.decalLabel;
+      const m = new THREE.MeshToonMaterial({ map: decalTexture(sp.pic, label), gradientMap: toonGradient(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+      const dm = new THREE.Mesh(g, m); dm.raycast = () => {}; dm.renderOrder = 1;
+      mesh.add(dm);
+      this.decalMeshes.push(dm); this.decalMats.push({ m, col: sp.col });
+    }
+    Object.values(this.joints).forEach((j, i) => j.rotation.copy(saved[i]));
+    this.root.updateWorldMatrix(true, true);
+    this.tintDecals();
+  }
+
+  /** flicker the visor on, like the suit powering up */
+  powerVisor() { this.visorT = 0; this.visorOn.value = 0; }
+
+  /** wipe the soot off with a bright line running down the suit */
+  washClean(dur = 1.6) {
+    if (this.soot < 0.02) return;
+    this.root.updateWorldMatrix(true, true);
+    const b = new THREE.Box3().setFromObject(this.root);
+    this.wash = { t: -0.0001, top: b.max.y + 0.05, bot: b.min.y - 0.05 };
+    this.washDur = dur;
+  }
+  private washDur = 1.6;
+
+  /** steer the thruster nozzles: x = pitch, y = turn (-1..1) */
+  setGimbal(x: number, y: number) { this.gimbalGoal.set(Math.max(-1, Math.min(1, x)), Math.max(-1, Math.min(1, y))); }
+
 
   /** Repaint with a colour line sweeping down the suit (dur seconds). */
   paintSweep(id: string, dur = 1.4) {
@@ -365,6 +690,10 @@ export class Suit {
       });
     }
     this.parts.set(slot, list);
+    if (this.decal !== 'none' && (DECAL_SPECS[this.decal] || []).some((d) => d.slot === slot)) {
+      // wait for flying-in parts to land before projecting
+      if (animate) setTimeout(() => { if (this.parts.get(slot) === list) this.rebuildDecals(); }, 900); else this.rebuildDecals();
+    }
     if (slot === 'boots' || slot === 'pack') this.rebuildFlames();
     if (slot === 'weapon') this.placeMuzzle();
   }
@@ -403,13 +732,19 @@ export class Suit {
     dia.visible = false;
     g.add(dia);
     g.userData.dia = dia;
+    // soft glow round the nozzle
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTexture(), color: this.mats.visor.color.clone(), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+    halo.userData.r = rad * 5;
+    halo.position.y = -rad * 0.4;
+    g.add(halo); this.halos.push(halo);
+    g.userData.halo = halo;
     g.visible = false;
     return g;
   }
 
   private rebuildFlames() {
     for (const f of this.flames) f.removeFromParent();
-    this.flames = [];
+    this.flames = []; this.halos = [];
     const boots = this.current.boots || 'hover';
     for (const side of ['L', 'R']) {
       const f = this.makeFlame(0.5, boots === 'jet' ? 0.07 : 0.055);
@@ -440,7 +775,12 @@ export class Suit {
       f.visible = thrust > 0.02;
       const flick = 0.85 + Math.sin(t * 50 + i * 1.7) * 0.1 + Math.random() * 0.08;
       const L = (0.35 + thrust * 0.9 + (boost ? 1.2 : 0)) * flick;
-      f.scale.set(1 + (boost ? 0.35 : 0), L, 1 + (boost ? 0.35 : 0));
+      const fx = 1 + (boost ? 0.35 : 0);
+      f.scale.set(fx, L, fx);
+      const halo = f.userData.halo as THREE.Sprite;
+      const hr = (halo.userData.r as number) * (0.7 + thrust * 0.5 + this.hot * 0.5) * flick;
+      halo.scale.set(hr / fx, hr / L, 1);
+      halo.material.opacity = 0.35 + 0.3 * thrust + 0.25 * this.hot;
       const dia = f.userData.dia as THREE.Object3D;
       dia.visible = showDia;
       if (showDia) for (const d of dia.children) {
@@ -475,6 +815,25 @@ export class Suit {
       const e = this.poseBlend[name];
       e.x += ((target.x || 0) - e.x) * k; e.y += ((target.y || 0) - e.y) * k; e.z += ((target.z || 0) - e.z) * k;
       j.rotation.copy(e);
+    }
+    // nozzles swivel as you steer: the feet angle into the turn, the pack jets follow
+    this.gimbal.lerp(this.gimbalGoal, 1 - Math.exp(-dt * 6));
+    const gx = this.gimbal.x, gy = this.gimbal.y;
+    if (Math.abs(gx) + Math.abs(gy) > 0.002) {
+      for (const sd of ['L', 'R']) { const f = this.joints['foot_' + sd]; f.rotation.x += gx * 0.28; f.rotation.z += gy * 0.22; }
+      for (const f of this.flames) if (f.parent === this.joints.torso) f.rotation.set(gx * 0.3, 0, gy * 0.3);
+    }
+    // shader inputs: where the suit is, soot and rain, boost surge, the core's heartbeat
+    this.look.uRootInv.value.copy(this.root.matrixWorld).invert();
+    this.look.uSoot.value = this.soot; this.look.uWet.value = this.wet; this.look.uBoost.value = this.hot;
+    const beat = Math.pow(0.5 + 0.5 * Math.sin(suitTime.value * 2.6), 6);
+    this.mats.glow.color.set(this.glowHex).multiplyScalar(GLOW_HDR * (0.85 + 0.35 * beat + 0.3 * this.hot) * this.glowMul);
+    if (this.visorT < 1) { this.visorT = Math.min(1, this.visorT + dt / 0.9); this.visorOn.value = this.visorT; }
+    if (this.wash) {
+      const w = this.wash; w.t += dt;
+      const u = Math.min(1, w.t / this.washDur), e = u * u * (3 - 2 * u);
+      this.look.uCleanY.value = w.top + (w.bot - w.top) * e;
+      if (u >= 1) { this.wash = null; this.soot = 0; this.look.uCleanY.value = 1e4; }
     }
     // part animations
     for (let i = this.anims.length - 1; i >= 0; i--) {
