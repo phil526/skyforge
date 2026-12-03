@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import glbB64 from '../assets/models/q/workshop_props.glb';
 
 // Workshop models built in Blender (tools/blender/workshop_props.py): hangar shell, suit rig, doors,
@@ -44,7 +45,7 @@ function convert(src: THREE.MeshStandardMaterial): THREE.Material {
 
 export async function loadWorkshopProps() {
   if (props.size) return;
-  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(b64ToBuf(glbB64 as unknown as string), '');
   dequantize(gltf.scene);
   for (const child of [...gltf.scene.children]) {
     child.traverse((o) => {

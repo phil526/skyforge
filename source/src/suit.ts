@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import glbB64 from '../assets/models/q/suit_parts.glb';
 import jointsJson from '../assets/models/suit_joints.json';
@@ -19,7 +20,7 @@ function b64ToBuf(b64: string) {
 
 export async function loadSuitLibrary(): Promise<void> {
   if (library) return;
-  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(b64ToBuf(glbB64 as unknown as string), '');
   dequantize(gltf.scene);
   const map: PieceMap = new Map();
   for (const child of [...gltf.scene.children]) {
