@@ -1,3 +1,4 @@
+// OLD STEP, replaced 3 Dec 2026 by scripts/pack-models.sh (meshoptimizer: about half the size again).
 // Shrinks the Blender GLBs for the single-file build: 14-bit positions, 8-bit normals (KHR_mesh_quantization).
 // Each node keeps its original transform in extras (t0/r0/s0) and src/gltfq.ts turns the meshes back into
 // floats at load time, so the game code sees exactly the same models as before.
