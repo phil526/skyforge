@@ -184,6 +184,16 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 #touch .zone { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; pointer-events: auto; }
 #touch .look { position: absolute; right: 0; top: 0; bottom: 0; width: 50%; pointer-events: auto; }
 #stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 3px solid rgba(255,255,255,.7); background: rgba(20,22,28,.35); pointer-events: none; }
+#touch .dpad { position: absolute; left: max(22px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom)); width: 168px; height: 168px; display: none; pointer-events: none; opacity: .8; }
+#touch.dp .dpad { display: block; } #touch.dp #stick { display: none; }
+#touch .dpad i { position: absolute; box-sizing: border-box; background: rgba(20,22,28,.3); border: 3px solid rgba(255,255,255,.6); border-radius: 10px; transition: background .06s; }
+#touch .dpad i.u, #touch .dpad i.d { left: 56px; width: 56px; height: 64px; } #touch .dpad i.u { top: 0; border-bottom: none; border-radius: 10px 10px 0 0; } #touch .dpad i.d { bottom: 0; border-top: none; border-radius: 0 0 10px 10px; }
+#touch .dpad i.l, #touch .dpad i.r { top: 56px; width: 64px; height: 56px; } #touch .dpad i.l { left: 0; border-right: none; border-radius: 10px 0 0 10px; } #touch .dpad i.r { right: 0; border-left: none; border-radius: 0 10px 10px 0; }
+#touch .dpad b { position: absolute; left: 56px; top: 56px; width: 56px; height: 56px; background: rgba(20,22,28,.3); }
+#touch .dpad i::after { content: ''; position: absolute; left: 50%; top: 50%; width: 0; height: 0; margin: -7px 0 0 -7px; border: 7px solid transparent; }
+#touch .dpad i.u::after { border-bottom: 10px solid rgba(255,255,255,.7); margin-top: -12px; } #touch .dpad i.d::after { border-top: 10px solid rgba(255,255,255,.7); margin-top: -2px; }
+#touch .dpad i.l::after { border-right: 10px solid rgba(255,255,255,.7); margin-left: -12px; } #touch .dpad i.r::after { border-left: 10px solid rgba(255,255,255,.7); margin-left: -2px; }
+#touch .dpad i.on { background: rgba(255,200,40,.4); border-color: rgba(255,210,60,.95); }
 #stick i { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; background: rgba(255,255,255,.85); border: 3px solid var(--ink); }
 .tb { position: absolute; border-radius: 50%; border: 3px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); font-family: var(--comic); letter-spacing: .04em; color: var(--ink); background: var(--white); display: flex; align-items: center; justify-content: center; pointer-events: auto; text-align: center; line-height: .95; }
 .tb.on { background: var(--yellow); }

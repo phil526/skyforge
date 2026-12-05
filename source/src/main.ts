@@ -642,6 +642,7 @@ function openPauseAgain() {
     [fxLabel(), () => { post.enabled = !post.enabled; store.set('fx', post.enabled); items[5].textContent = fxLabel(); }],
     [musicLabel(), () => { sfx.setMusicOn(!sfx.musicOn); store.set('music', sfx.musicOn); items[6].textContent = musicLabel(); }],
     [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[7].textContent = voiceLabel(); }],
+    [dpadLabel(), () => { setDpad(!dpadOn); items[8].textContent = dpadLabel(); }],
   ].map(([t, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), t as string, i < 5 ? row : toggles); b.onclick = () => { sfx.click(); (f as () => void)(); }; return b; });
   el('div', 'small', controlsHelp(), pauseSheet);
   pauseMenu.set(items, 1, 0);
@@ -930,6 +931,20 @@ const touchEl = el('div', 'hide', '', ui); touchEl.id = 'touch';
 const zone = el('div', 'zone', '', touchEl);
 const lookZone = el('div', 'look', '', touchEl);
 const stick = el('div', 'hide', '<i></i>', touchEl); stick.id = 'stick';
+// D-pad (pause menu > TOUCH): a fixed see-through cross at bottom left instead of the floating stick
+const dpadEl = el('div', 'dpad', '<b></b><i class="u"></i><i class="r"></i><i class="d"></i><i class="l"></i>', touchEl);
+let dpadOn = store.get('dpad', false) as boolean;
+touchEl.classList.toggle('dp', dpadOn);
+const dpadLabel = () => 'TOUCH: ' + (dpadOn ? 'D-PAD' : 'JOYSTICK');
+function setDpad(on: boolean) { dpadOn = on; store.set('dpad', on); touchEl.classList.toggle('dp', on); }
+const dpadArms = Array.from(dpadEl.querySelectorAll('i')) as HTMLElement[];
+function dpadAt(cx: number, cy: number) {
+  const r = dpadEl.getBoundingClientRect(), dx = cx - (r.left + r.width / 2), dy = cy - (r.top + r.height / 2);
+  let x = 0, y = 0;
+  if (Math.hypot(dx, dy) > r.width * 0.12) { const a = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4); x = Math.round(Math.cos(a)); y = Math.round(Math.sin(a)); }
+  input.touch.lx = x; input.touch.ly = -y;
+  for (const a of dpadArms) a.classList.toggle('on', (a.className.startsWith('u') && y < 0) || (a.className.startsWith('d') && y > 0) || (a.className.startsWith('l') && x < 0) || (a.className.startsWith('r') && x > 0));
+}
 const tbBoost = el('button', 'tb', 'BOOST', touchEl); tbBoost.id = 'tb-boost';
 const tbFly = el('button', 'tb on', 'FLY<br>ON', touchEl); tbFly.id = 'tb-fly';
 const tbFire = el('button', 'tb', 'FIRE', touchEl); tbFire.id = 'tb-fire';
@@ -956,11 +971,13 @@ tbRoll.addEventListener('pointerdown', (e) => { e.preventDefault(); tbRoll.class
 zone.addEventListener('pointerdown', (e) => {
   e.preventDefault(); stickId = e.pointerId; sx0 = e.clientX; sy0 = e.clientY; zone.setPointerCapture(e.pointerId);
   input.touch.active = true; input.lastDevice = 'touch';
+  if (dpadOn) { dpadAt(sx0, sy0); return; }
   stick.classList.remove('hide'); stick.style.left = sx0 + 'px'; stick.style.top = sy0 + 'px';
   (stick.firstChild as HTMLElement).style.transform = '';
 });
 zone.addEventListener('pointermove', (e) => {
   if (e.pointerId !== stickId) return;
+  if (dpadOn) { dpadAt(e.clientX, e.clientY); return; }
   const R = 52;
   let dx = e.clientX - sx0, dy = e.clientY - sy0;
   const d = Math.hypot(dx, dy);
@@ -968,7 +985,7 @@ zone.addEventListener('pointermove', (e) => {
   input.touch.lx = dx / R; input.touch.ly = -dy / R;
   (stick.firstChild as HTMLElement).style.transform = `translate(${dx}px, ${dy}px)`;
 });
-const stickUp = (e: PointerEvent) => { if (e.pointerId !== stickId) return; stickId = null; input.touch.lx = input.touch.ly = 0; stick.classList.add('hide'); };
+const stickUp = (e: PointerEvent) => { if (e.pointerId !== stickId) return; stickId = null; input.touch.lx = input.touch.ly = 0; stick.classList.add('hide'); for (const a of dpadArms) a.classList.remove('on'); };
 zone.addEventListener('pointerup', stickUp); zone.addEventListener('pointercancel', stickUp);
 lookZone.addEventListener('pointerdown', (e) => { lookId = e.pointerId; lx0 = e.clientX; ly0 = e.clientY; lookZone.setPointerCapture(e.pointerId); input.touch.active = true; });
 lookZone.addEventListener('pointermove', (e) => { if (e.pointerId !== lookId) return; input.touch.rx = Math.max(-1, Math.min(1, (e.clientX - lx0) / 90)); input.touch.ry = Math.max(-1, Math.min(1, -(e.clientY - ly0) / 90)); });
