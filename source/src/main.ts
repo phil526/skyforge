@@ -23,6 +23,10 @@ const TEST = params.has('test');
 // Edge on Xbox: played on a TV with a controller (?xbox pretends, for testing)
 const isXbox = /Xbox/i.test(navigator.userAgent) || params.has('xbox');
 const isXboxOne = isXbox && !/Series/i.test(navigator.userAgent) && /Xbox One/i.test(navigator.userAgent);
+// Played from the Trocadero Arcade website (phil526.github.io): the mission screen and the pause menu then offer
+// BACK TO ARCADE, which opens the arcade's home page. Hidden on the Claude link and elsewhere (?arcade shows it anywhere).
+const ARCADE = location.hostname === 'phil526.github.io' || new URLSearchParams(location.search).has('arcade');
+const goToArcade = () => { setTimeout(() => { location.href = 'https://phil526.github.io/'; }, 200); };
 const isTouch = !isXbox && (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
 const isPhone = isTouch && Math.min(window.screen.width, window.screen.height) < 600;
 const quality: 'low' | 'high' = params.get('q') === 'high' ? 'high' : params.get('q') === 'low' || isPhone || isXboxOne ? 'low' : 'high';
@@ -500,6 +504,7 @@ function openMissions() {
   const back = el('button', 'btn', 'BACK TO WORKSHOP', row);
   back.onclick = () => closeMissions();
   items.push(pcBtn, chBtn, back);
+  if (ARCADE) { const ab = el('button', 'btn', '🏠 BACK TO ARCADE', row); ab.onclick = () => { sfx.click(); goToArcade(); }; items.push(ab); }
   missionMenu.set(items, 5, Math.max(0, MISSIONS.findIndex((m) => m.id === missionId)));
   missionMenu.onBack = closeMissions;
 }
@@ -644,8 +649,11 @@ function openPauseAgain() {
     [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[7].textContent = voiceLabel(); }],
     [dpadLabel(), () => { setDpad(!dpadOn); items[8].textContent = dpadLabel(); }],
   ].map(([t, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), t as string, i < 5 ? row : toggles); b.onclick = () => { sfx.click(); (f as () => void)(); }; return b; });
+  // the toggles above find themselves by their place in items, so the arcade button only joins the pad's list
+  const nav = items.slice();
+  if (ARCADE) { const ab = el('button', 'btn', '🏠 BACK TO ARCADE', row); ab.onclick = () => { sfx.click(); goToArcade(); }; nav.splice(5, 0, ab); }
   el('div', 'small', controlsHelp(), pauseSheet);
-  pauseMenu.set(items, 1, 0);
+  pauseMenu.set(nav, 1, 0);
   pauseMenu.onBack = () => closePause();
 }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
