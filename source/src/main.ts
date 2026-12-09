@@ -25,7 +25,7 @@ const isXbox = /Xbox/i.test(navigator.userAgent) || params.has('xbox');
 const isXboxOne = isXbox && !/Series/i.test(navigator.userAgent) && /Xbox One/i.test(navigator.userAgent);
 // Played from the Trocadero Arcade website (phil526.github.io): the mission screen and the pause menu then offer
 // BACK TO ARCADE, which opens the arcade's home page. Hidden on the Claude link and elsewhere (?arcade shows it anywhere).
-const ARCADE = location.hostname === 'phil526.github.io' || new URLSearchParams(location.search).has('arcade');
+const ARCADE = /^(phil526\.github\.io|(www\.)?trocaderoarcade\.com)$/.test(location.hostname) || new URLSearchParams(location.search).has('arcade');
 const goToArcade = () => { setTimeout(() => { location.href = 'https://phil526.github.io/'; }, 200); };
 const isTouch = !isXbox && (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
 const isPhone = isTouch && Math.min(window.screen.width, window.screen.height) < 600;
