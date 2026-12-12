@@ -7,6 +7,7 @@ import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props'
 import { SkyExtras } from './skyextra';
 import { buildCity, inCityArea, CITY_C1, CITY_C2, City } from './city';
 import { cloudBillboards } from './cloudsprite';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { River, riverCarve, riverInfo, RIVER_CENTRE } from './river';
 import { groundMaterial, rockMaterial } from './ground';
 
@@ -128,6 +129,8 @@ export interface World {
   trail: { start: THREE.Vector3; suit: THREE.Vector3; yaw: number; pts: THREE.Vector3[] };
   /** realistic look: smooth photo-textured ground and stone; comic look: toon ground and the Blender trees */
   setReal(real: boolean): void;
+  /** the Palm Cove river (water, waterfall, mist) */
+  river: River;
   /** inside Red Canyon, below the rim */
   inCanyon(p: THREE.Vector3): boolean;
 }
@@ -333,7 +336,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     patchReal.receiveShadow = true; patchReal.visible = false; group.add(patchReal);
     realOnly.push(patchReal); toonOnly.push(patch);
   }
-  const river = new River(scene, quality);
+  const river = new River(scene, quality, (x, z) => heightOf(x, z, false));
 
   // --- sea
   const sea = new Sea(terrainHeight, WORLD_HALF, quality);
@@ -504,7 +507,9 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     const rk = scatter(group, 'rock', rocks, false);
     toonOnly.push(...rk);
     for (const im of rk) {
-      const r2 = new THREE.InstancedMesh(im.geometry, rockMaterial(), im.count);
+      const g0 = im.geometry.clone(); for (const k of Object.keys(g0.attributes)) if (k !== 'position') g0.deleteAttribute(k);
+      const sg = mergeVertices(g0, 0.02); sg.computeVertexNormals();
+      const r2 = new THREE.InstancedMesh(sg, rockMaterial(), im.count);
       r2.instanceMatrix = im.instanceMatrix; r2.receiveShadow = true; r2.castShadow = true; r2.visible = false;
       r2.computeBoundingSphere(); group.add(r2); realOnly.push(r2);
     }
@@ -631,6 +636,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     lighthouse: lhP, boat: boatP, peak,
     bridge: { a: bA, b: bB, deckY },
     groundAt: terrainHeight,
+    river,
     setSky(id: SkyId, force = false) {
       if (env.id === id && !force) return;
       env.dispose();

@@ -71,10 +71,10 @@ export class River {
   group = new THREE.Group();
   private u: Record<string, THREE.IUniform>;
   private mist: { s: THREE.Sprite; t: number; life: number; x: number; z: number }[] = [];
-  private fallBase: THREE.Vector3;
+  fallBase: THREE.Vector3;
   private t = 0;
 
-  constructor(scene: THREE.Scene, quality: 'low' | 'high') {
+  constructor(scene: THREE.Scene, quality: 'low' | 'high', ground: (x: number, z: number) => number) {
     scene.add(this.group);
     // the water: a ribbon down the river; it turns into a falling sheet over the cliff
     const steps: number[] = [];
@@ -82,10 +82,15 @@ export class River {
     for (let k = 0; k <= 24; k++) steps.push(LIP + (FOOT - LIP) * (k / 24));
     steps.sort((a, b) => a - b);
     const HW = RIVER_W + 1.6, AC = 6;
+    // where the river meets the sea: the water fades out there
+    let sCoast = 1;
+    { const cc = new THREE.SplineCurve(CTRL.map(([x, z]) => new THREE.Vector2(x, z)));
+      for (let q = FOOT; q <= 1; q += 0.005) { const pp = cc.getPointAt(q); const gx = ground(pp.x + 9, pp.y), gz = ground(pp.x - 9, pp.y); if (Math.max(gx, gz, ground(pp.x, pp.y + 9), ground(pp.x, pp.y - 9)) < 0.4) { sCoast = q; break; } } }
     const pos: number[] = [], uv: number[] = [], fall: number[] = [], idx: number[] = [];
     const c = new THREE.SplineCurve(CTRL.map(([x, z]) => new THREE.Vector2(x, z)));
     let row = 0;
     for (const s of steps) {
+      if (s > sCoast + 0.02) break;
       const p = c.getPointAt(s), tg = c.getTangentAt(s);
       const y = riverBed(s) + 0.15;
       const f = s > LIP - 0.004 && s < FOOT + 0.004 ? 1 : 0;
@@ -93,7 +98,14 @@ export class River {
       const out = s > LIP && s < FOOT ? Math.sin(((s - LIP) / (FOOT - LIP)) * Math.PI) * 1.4 : 0;
       for (let k = 0; k <= AC; k++) {
         const a = k / AC - 0.5;
-        pos.push(p.x - tg.y * a * 2 * HW + tg.x * out, y, p.y + tg.x * a * 2 * HW + tg.y * out);
+        const vx = p.x - tg.y * a * 2 * HW + tg.x * out, vz = p.y + tg.x * a * 2 * HW + tg.y * out;
+        // never let the water's edges float above lower ground; out at sea tuck it under the waves
+        let vy = y;
+        if (!f) {
+          const gh = ground(vx, vz);
+          if (Math.abs(a) * 2 * HW > RIVER_W) vy = Math.min(vy, gh - 0.05);
+        }
+        pos.push(vx, vy, vz);
         uv.push(k / AC, s * RIVER_LEN);
         fall.push(f);
       }
@@ -111,17 +123,17 @@ export class River {
     g.computeVertexNormals();
     this.u = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
       time: { value: 0 }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color(1, 1, 1) },
-      skyC: { value: new THREE.Color('#9fc4e0') }, footS: { value: FOOT * RIVER_LEN }, night: { value: 0 },
+      skyC: { value: new THREE.Color('#9fc4e0') }, footS: { value: FOOT * RIVER_LEN }, night: { value: 0 }, coastS: { value: sCoast * RIVER_LEN },
     }]);
     const mat = new THREE.ShaderMaterial({
-      uniforms: this.u, fog: true, side: THREE.DoubleSide,
+      uniforms: this.u, fog: true, side: THREE.DoubleSide, transparent: true,
       vertexShader: `attribute float aFall; varying vec2 vUv; varying vec3 vW; varying float vFall;
         #include <fog_pars_vertex>
         void main(){ vUv = uv; vFall = aFall; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz;
           vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
           #include <fog_vertex>
         }`,
-      fragmentShader: `uniform float time; uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 skyC; uniform float footS; uniform float night;
+      fragmentShader: `uniform float time; uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 skyC; uniform float footS; uniform float night; uniform float coastS;
         varying vec2 vUv; varying vec3 vW; varying float vFall;
         #include <fog_pars_fragment>
         float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -161,7 +173,7 @@ export class River {
             float bank = smoothstep(0.36, 0.5, abs(vUv.x - 0.5)) * 0.5;
             col = mix(col, vec3(0.75, 0.78, 0.78), clamp(fo * (pool * 1.2 + bank + 0.05), 0.0, 0.9));
           }
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(col, 1.0 - smoothstep(coastS - 14.0, coastS + 2.0, along));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
           #include <fog_fragment>

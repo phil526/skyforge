@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { riverInfo, RIVER_W } from './river';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { terrainHeight, CANYON_C } from './world';
 import { inCityArea } from './city';
 import { propParts } from './props';
@@ -323,7 +324,12 @@ export class Jungle {
         rm.push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - s * 0.35, z), new THREE.Quaternion().setFromEuler(new THREE.Euler((R() - 0.5) * 0.5, R() * 6.283, (R() - 0.5) * 0.5)), new THREE.Vector3(s * (0.8 + R() * 0.5), s * (0.5 + R() * 0.5), s)));
       }
       const rmat = rockMaterial();
-      for (const { geo } of propParts('rock')) this.addChunked(geo, rmat, rm, this.far * 0.45);
+      for (const { geo } of propParts('rock')) {
+        // smooth the low-poly prop so the photo stone reads as a weathered boulder
+        const g = geo.clone(); for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k);
+        const sm = mergeVertices(g, 0.02); sm.computeVertexNormals();
+        this.addChunked(sm, rmat, rm, this.far * 0.45);
+      }
     }
     // leafy bushes and young trees filling the gaps between the big trees (one crown clump each)
     {
@@ -432,7 +438,10 @@ export class Jungle {
       q.setFromAxisAngle(yA, h2 * 6.283);
       m.compose(p.set(x, y - 0.05, z), q, sc.set(s, s * (0.85 + h3 * 0.3), s));
       this.under[k].setMatrixAt(counts[k], m);
-      const g = 0.82 + h2 * 0.3;
+      // leaf shade under the canopy, with sunny flecks
+      const dn = noise2(x * 0.07, z * 0.07) * 0.6 + noise2(x * 0.23 + 4, z * 0.23) * 0.4;
+      const sun = dn < 0.5 ? 0.55 : dn > 0.64 ? 1 : 0.55 + (dn - 0.5) / 0.14 * 0.45;
+      const g = (0.82 + h2 * 0.3) * sun;
       col.setRGB(g * (0.92 + h1 * 0.12), g, g * (0.85 + h3 * 0.1));
       this.under[k].setColorAt(counts[k], col);
       counts[k]++;

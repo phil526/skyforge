@@ -202,7 +202,18 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
         float soot = clamp(uSoot * sootMask * smoothstep(0.25, 0.65, sn + uSoot * 0.25), 0.0, 1.0) * step(vWY, uCleanY);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.05, 0.05), soot * 0.85);
         diffuseColor.rgb *= 1.0 - 0.22 * uWet;
-        diffuseColor.rgb *= 1.0 - 0.12 * fMatte * sfN(vLP * 140.0);`)
+        diffuseColor.rgb *= 1.0 - 0.12 * fMatte * sfN(vLP * 140.0);
+        if (uReal > 0.5) {
+          // realistic: industrial paint. Toy-bright colours toned down, whites become pale grey enamel,
+          // deeper panel seams, a film of dust low down and in the seams, faint streaky grime
+          float lumR = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          diffuseColor.rgb = mix(vec3(lumR), diffuseColor.rgb, 0.78);
+          diffuseColor.rgb = min(diffuseColor.rgb, vec3(0.62)) + max(diffuseColor.rgb - 0.62, 0.0) * 0.35;
+          diffuseColor.rgb *= 1.0 - 0.35 * pn.x;
+          float dn = sfN(vLP * 9.0) * 0.5 + sfN(vLP * 33.0) * 0.3 + sfN(vec3(vLP.x * 80.0, vLP.y * 12.0, vLP.z * 80.0)) * 0.2;
+          float dust = clamp(smoothstep(0.7, 0.05, vRP.y) * 0.7 + pn.x * 0.6 + (dn - 0.5) * 0.5, 0.0, 1.0) * (1.0 - fChrome * 0.6);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.18, 0.15), dust * 0.32);
+        }`)
       .replace('#include <opaque_fragment>', `
       { float bd = abs(vWY - uSweepY); outgoingLight += vec3(1.6, 1.4, 1.1) * (1.0 - smoothstep(0.0, 0.035, bd)) + diffuseColor.rgb * 0.6 * (1.0 - smoothstep(0.0, 0.2, bd)) * step(vWY, uSweepY + 0.2); }
       { float cd = abs(vWY - uCleanY); outgoingLight += vec3(0.9, 1.6, 1.9) * (1.0 - smoothstep(0.0, 0.03, cd)) * step(uCleanY, 100.0); }
@@ -224,7 +235,7 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
           #endif
           vec3 Hs = normalize(Ls + Vv);
           float nh = max(dot(Nv, Hs), 0.0), nl = max(dot(Nv, Ls), 0.0);
-          float coat = pow(nh, mix(220.0, 600.0, fChrome)) * mix(1.6, 3.5, fChrome);
+          float coat = pow(nh, mix(220.0, 600.0, fChrome)) * mix(1.6, 3.5, fChrome) * (0.45 + 0.75 * sfN(vLP * 47.0));
           float broad = pow(nh, 24.0) * 0.12;
           outgoingLight += Lc * nl * (coat + broad * (1.0 + fChrome * 2.0)) * g * (1.0 - fMatte * 0.8);
           vec3 Rw2 = inverseTransformDirection(Rv, viewMatrix);
@@ -270,7 +281,7 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
       }
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'shiny18_' + gloss + '_' + kind;
+  m.customProgramCacheKey = () => 'shiny19_' + gloss + '_' + kind;
   return m;
 }
 

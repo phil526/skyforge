@@ -105,9 +105,15 @@ export function groundMaterial(o: GroundOpts) {
         vec3 dirt = mix(texture2D(tFloor, vGW.xz * 0.33).rgb, texture2D(tFloor, vGW.xz * 0.11 + 0.5).rgb, 0.4) * vec3(1.08, 1.0, 0.92);
         c = mix(c, dirt, trail * isGreen);
         diffuseColor.rgb = c;
-      }`);
+        // sun flecks under the jungle canopy: most of the floor in leaf shade, bright dapples between
+        float dn = gN(vGW.xz * 0.07) * 0.55 + gN(vGW.xz * 0.23 + 4.0) * 0.3 + gN(vGW.xz * 0.9) * 0.15;
+        float canopy = forest * isGreen * (1.0 - steep) * (1.0 - trail * 0.6) * (1.0 - smoothstep(60.0, 140.0, dist));
+        gDap = mix(1.0, mix(0.32, 1.0, smoothstep(0.52, 0.66, dn)), canopy);
+      }`).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      reflectedLight.directDiffuse *= gDap; reflectedLight.directSpecular *= gDap;
+      reflectedLight.indirectDiffuse *= mix(1.0, 0.82, 1.0 - gDap);`).replace('void main() {', 'float gDap = 1.0;\nvoid main() {');
   };
-  m.customProgramCacheKey = () => 'ground18';
+  m.customProgramCacheKey = () => 'ground19';
   return m;
 }
 
