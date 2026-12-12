@@ -173,10 +173,12 @@ const READY_DROP = 0.065;
 const KID_LIFT = 0.1;
 // Ronnie's poses for the climb in
 const KID_LOOKUP: Pose = { ...KID_STAND, head: { x: -0.45 }, torso: { x: -0.06 } };
-const KID_STEP_R: Pose = { ...KID_STAND, thigh_R: { x: -1.25, z: -0.05 }, shin_R: { x: 1.35 }, foot_R: { x: -0.2 }, torso: { x: 0.18 }, upperarm_L: { x: -0.4, z: 0.25 }, upperarm_R: { x: 0.4, z: -0.25 }, head: { x: -0.1 } };
-const KID_STEP_L: Pose = { ...KID_STAND, thigh_L: { x: -1.2, z: 0.05 }, shin_L: { x: 1.3 }, foot_L: { x: -0.2 }, torso: { x: 0.14 }, upperarm_L: { x: 0.35, z: 0.25 }, upperarm_R: { x: -0.35, z: -0.25 }, head: { x: -0.1 } };
-/** arms out and down into the suit's sleeves, chin up */
-const KID_SLEEVES: Pose = { ...KID_STAND, upperarm_L: { x: -0.08, z: 0.42 }, upperarm_R: { x: -0.08, z: -0.42 }, forearm_L: { x: -0.35 }, forearm_R: { x: -0.35 }, head: { x: -0.12 }, thigh_L: { z: 0.08 }, thigh_R: { z: -0.08 } };
+// his legs spread to line up with the suit's (its feet are wider apart than his), so they go down inside its legs
+const KID_IN_LEGS: Pose = { thigh_L: { z: 0.2 }, thigh_R: { z: -0.2 }, foot_L: { z: -0.2 }, foot_R: { z: 0.2 } };
+const KID_STEP_R: Pose = { ...KID_STAND, thigh_L: { z: 0.12 }, foot_L: { z: -0.12 }, thigh_R: { x: -0.62, z: -0.2 }, shin_R: { x: 0.95 }, foot_R: { x: -0.3, z: 0.2 }, torso: { x: 0.12 }, upperarm_L: { x: -0.3, z: 0.25 }, upperarm_R: { x: 0.3, z: -0.25 }, head: { x: -0.1 } };
+const KID_STEP_L: Pose = { ...KID_STAND, ...KID_IN_LEGS, thigh_L: { x: -0.6, z: 0.2 }, shin_L: { x: 0.9 }, foot_L: { x: -0.3, z: -0.2 }, torso: { x: 0.1 }, upperarm_L: { x: 0.3, z: 0.25 }, upperarm_R: { x: -0.3, z: -0.25 }, head: { x: -0.1 } };
+/** arms out and down into the suit's sleeves, legs in its legs, chin up */
+const KID_SLEEVES: Pose = { ...KID_STAND, ...KID_IN_LEGS, upperarm_L: { x: -0.12, z: 0.1 }, upperarm_R: { x: -0.12, z: -0.1 }, forearm_L: { x: -0.4 }, forearm_R: { x: -0.4 }, head: { x: -0.12 } };
 
 const SPLIT_SEGS = ['pelvis', 'torso', 'head', 'upperarm_L', 'upperarm_R', 'forearm_L', 'forearm_R', 'thigh_L', 'thigh_R', 'shin_L', 'shin_R', 'foot_L', 'foot_R'];
 // when each segment's panels open and close (seconds into those phases)
@@ -221,6 +223,9 @@ export class WalkIn {
   private idleT = 0; private waved = false; private steamT = 0;
   private cues = new Set<string>();
   private lift = 0;
+  /** once he heads into the suit, nothing of Ronnie is drawn in front of the suit's middle or past its sides */
+  private clips = [new THREE.Plane(), new THREE.Plane(), new THREE.Plane()];
+  private clipOn = false;
   shake = 0;
 
   /** `at` (Version 26, the lair): Ronnie is already beside the suit; it opens up and he climbs straight in */
@@ -241,6 +246,13 @@ export class WalkIn {
     this.kidYaw = this.yaw; this.camYaw = this.yaw;
     if (at) { this.yaw = at.yaw; this.suitAt.copy(at.suit); this.kidPos.copy(at.kid); this.kidYaw = at.kidYaw; this.camYaw = at.yaw; }
     scene.add(this.kid.root);
+    // his own copies of the materials, so the clipping only touches this Ronnie
+    this.kid.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.material = (m.material as THREE.Material).clone();
+      (m.material as THREE.Material).clippingPlanes = [];
+    });
     this.steam = new Particles(320, false);
     scene.add(this.steam.points);
     // the suit, standing closed with its visor dark, waiting
@@ -277,6 +289,17 @@ export class WalkIn {
   private entryPoint() { return this.suitAt.clone().addScaledVector(this.fwd(), -1.55 * this.scale); }
   /** just behind the suit's heels, where Ronnie stops before he steps up */
   private heelPoint() { return this.suitAt.clone().addScaledVector(this.fwd(), -0.5 * this.scale); }
+
+  private setClip(on: boolean) {
+    if (on === this.clipOn) return;
+    this.clipOn = on;
+    const f = this.fwd(), r = this.right(), sc = this.scale;
+    const mid = this.suitAt.clone().addScaledVector(f, 0.03 * sc);
+    this.clips[0].setFromNormalAndCoplanarPoint(f.clone().negate(), mid);
+    this.clips[1].setFromNormalAndCoplanarPoint(r.clone().negate(), this.suitAt.clone().addScaledVector(r, 0.24 * sc));
+    this.clips[2].setFromNormalAndCoplanarPoint(r.clone(), this.suitAt.clone().addScaledVector(r, -0.24 * sc));
+    this.kid.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { (m.material as THREE.Material).clippingPlanes = on ? this.clips : []; (m.material as THREE.Material).needsUpdate = true; } });
+  }
 
   // -------------------------------------------------------------- the opening shell
   private buildPanels() {
@@ -456,6 +479,7 @@ export class WalkIn {
     this.pathLen = 0;
     for (let i = 1; i < this.path.length; i++) this.pathLen += this.path[i].distanceTo(this.path[i - 1]);
     this.walkDur = Math.max(0.5, this.pathLen / 1.3);
+    this.setClip(true);
   }
 
   private walkCamWant(pos: THREE.Vector3, look: THREE.Vector3) {
@@ -678,6 +702,10 @@ export class WalkIn {
       if (t > READY_T) this.phase = 'done';
     }
 
+    // inside the suit his legs slim down a touch so no part of them shows through its leg shells
+    const inside = this.phase === 'close' || (this.phase === 'enter' && this.t > this.walkDur);
+    const th = k.joints.thigh_L.scale.x + ((inside ? 0.84 : 1) - k.joints.thigh_L.scale.x) * (1 - Math.exp(-dt * 6));
+    for (const n of ['thigh_L', 'thigh_R']) k.joints[n].scale.set(th, 1, th);
     k.root.position.copy(this.kidPos);
     k.root.position.y += this.phase === 'walk' ? k.bob() : 0;
     k.root.rotation.y = this.kidYaw;
@@ -701,6 +729,7 @@ export class WalkIn {
 
   dispose() {
     this.kid.root.removeFromParent();
+    this.kid.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) (m.material as THREE.Material).dispose(); });
     this.steam.points.removeFromParent();
     this.pad.removeFromParent(); this.arrow.removeFromParent();
     // put the whole shells back

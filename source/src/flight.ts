@@ -193,6 +193,8 @@ export class Pilot {
   chud: CombatHud | null = null;
   private mega: THREE.Group | null = null; private megaGlow: THREE.Mesh | null = null;
   private rollT = -1; private rollDir = 1; private rollCd = 0; private lastSide = 1; rollA = 0;
+  /** Version 30: aiming in the air, BOOST with the stick left or right dashes sideways (then strafes fast while held) */
+  airDashT = -1; private airDashDir = 0; private airDashCd = 0; private boostWas = false; assistW = 0;
   landed = false;
   /** rising air and other pushes from the world (m/s), set each frame by the flight fun */
   wind = new THREE.Vector3();
@@ -501,6 +503,30 @@ export class Pilot {
         } else { l.k -= dt * 2.5; if (l.k <= 0) this.locks.splice(this.locks.indexOf(l), 1); }
       }
     }
+  }
+
+  /** soft aim assist (Version 30): the target nearest the crosshair inside a small cone pulls the aim a little */
+  private aimAssist(dt: number): { dy: number; dp: number } | null {
+    const o = this.camera.position, d = this.camera.getWorldDirection(tmpV2);
+    let best: Target | null = null, bestW = 0;
+    for (const t of this.targets) {
+      if (!t.alive) continue;
+      const rel = tmpV.copy(t.obj.position).sub(o);
+      const dist = rel.length();
+      if (dist < 8 || dist > 220) continue;
+      const cone = 0.13 + Math.min(0.12, (t.radius * 1.4) / dist);
+      const ang = rel.multiplyScalar(1 / dist).angleTo(d);
+      if (ang > cone) continue;
+      const w = 1 - ang / cone;
+      if (w > bestW) { bestW = w; best = t; }
+    }
+    this.assistW += (bestW - this.assistW) * (1 - Math.exp(-dt * 8));
+    if (!best) return null;
+    const rel = tmpV.copy(best.obj.position).sub(o).normalize();
+    let dy = Math.atan2(rel.x, rel.z) - Math.atan2(d.x, d.z); dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    const dp = Math.asin(Math.max(-1, Math.min(1, rel.y))) - Math.asin(Math.max(-1, Math.min(1, d.y)));
+    const k = (1 - Math.exp(-dt * 3.2)) * Math.min(1, bestW * 1.6) * 0.65;
+    return { dy: dy * k, dp: dp * k };
   }
 
   private pickTarget(from: THREE.Vector3, fwd: THREE.Vector3, n: number, cone = 0.35, range = 150): Target[] {
@@ -862,9 +888,13 @@ export class Pilot {
     this.aiming = s.aim && this.rollT < 0;
     this.aimK += ((this.aiming ? 1 : 0) - this.aimK) * (1 - Math.exp(-dt * 10));
     if (this.aiming) {
-      this.yaw -= s.rx * 2.1 * dt;
-      this.aimPitch = Math.max(-0.6, Math.min(0.8, this.aimPitch + s.ry * 1.5 * dt));
-    } else this.aimPitch += (0 - this.aimPitch) * (1 - Math.exp(-dt * 4));
+      // soft aim assist: near a target the crosshair slows down a little and drifts gently onto it
+      const as = this.aimAssist(dt);
+      const fr = 1 - 0.35 * this.assistW;
+      this.yaw -= s.rx * 2.1 * dt * fr;
+      this.aimPitch = Math.max(-0.6, Math.min(0.8, this.aimPitch + s.ry * 1.5 * dt * fr));
+      if (as) { this.yaw += as.dy; this.aimPitch = Math.max(-0.6, Math.min(0.8, this.aimPitch + as.dp)); }
+    } else { this.aimPitch += (0 - this.aimPitch) * (1 - Math.exp(-dt * 4)); this.assistW = 0; }
     const aimAir = this.aiming && !this.landed;
     // ammo: reload when empty, and top up by itself after a short rest from firing
     this.idleFireT += dt;
@@ -945,7 +975,7 @@ export class Pilot {
       this.pitch += (pitchTarget - this.pitch) * (1 - Math.exp(-dt * 3.2));
     } else {
       this.pitch += (0 - this.pitch) * (1 - Math.exp(-dt * 4));
-      vy = aimAir ? (s.boost ? 5 * sc : 0) : s.ly * P.climb * (s.ly < 0 ? 1.8 : 1);
+      vy = aimAir ? (s.boost && Math.abs(s.lx) < 0.3 ? 5 * sc : 0) : s.ly * P.climb * (s.ly < 0 ? 1.8 : 1);
       // STOP or FLY off: the suit comes down quickly, easing off just above the ground for a soft
       // touchdown (a drop from high up keeps its speed for a super landing). Over the sea it settles
       // into a low hover just above the water.
@@ -973,10 +1003,18 @@ export class Pilot {
     if (!flying && this.landed) desired.y = Math.max(0, desired.y);
     if (aimAir) {
       // hovering while aiming: the left stick slides the suit around (strafe), BOOST moves quicker and rises
-      const hv = (s.boost ? 15 : 8.5) * sc;
-      desired.x += (-Math.cos(this.yaw) * s.lx + Math.sin(this.yaw) * s.ly) * hv;
-      desired.z += (Math.sin(this.yaw) * s.lx + Math.cos(this.yaw) * s.ly) * hv;
+      // (Version 30) BOOST makes the sideways slide much quicker, and pressing it with the stick to one side dashes that way
+      const hv = (s.boost ? 15 : 8.5) * sc, hs = (s.boost ? 24 : 8.5) * sc;
+      desired.x += -Math.cos(this.yaw) * s.lx * hs + Math.sin(this.yaw) * s.ly * hv;
+      desired.z += Math.sin(this.yaw) * s.lx * hs + Math.cos(this.yaw) * s.ly * hv;
+      if (s.boost && !this.boostWas && Math.abs(s.lx) > 0.3 && this.airDashCd <= 0 && this.boostTank > 0.1) {
+        this.airDashT = 0; this.airDashDir = Math.sign(s.lx); this.airDashCd = 0.45;
+        this.boostTank = Math.max(0, this.boostTank - 0.1);
+        sfx.whoosh(); sfx.hiss(0.25);
+      }
     }
+    this.boostWas = s.boost;
+    this.airDashCd -= dt;
     this.vel.lerp(desired, 1 - Math.exp(-dt * (s.brake > 0.1 ? 16 : this.descending ? 11 : 6)));
     // barrel roll: a quick sideways dodge while the suit spins once around
     if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
@@ -989,6 +1027,12 @@ export class Pilot {
       // the move toward 'desired' above pulls sideways speed back each frame, so this settles at about `side` m/s
       this.vel.x += -Math.cos(this.yaw) * side * dt * 6; this.vel.z += Math.sin(this.yaw) * side * dt * 6;
       if (u >= 1) { this.rollT = -1; this.rollA = 0; this.rolls++; }
+    }
+    if (this.airDashT >= 0) {
+      this.airDashT += dt;
+      const u = Math.min(1, this.airDashT / 0.32), side = (1 - u) * (1 - u) * 34 * this.scale * this.airDashDir;
+      this.vel.x += -Math.cos(this.yaw) * side * dt * 7; this.vel.z += Math.sin(this.yaw) * side * dt * 7;
+      if (u >= 1 || !aimAir) this.airDashT = -1;
     }
     this.pos.addScaledVector(this.vel, dt);
     // wind lifts (rising air) push the suit along on top of its own flying
@@ -1059,7 +1103,7 @@ export class Pilot {
     // --- body orientation
     const flyAmt = this.landed ? 0 : Math.min(1, Math.max(0, (this.speed - 4) / 10));
     this.tilt += (flyAmt - this.tilt) * (1 - Math.exp(-dt * (this.landed ? 8 : 5)));
-    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : -s.lx * 0.25;
+    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : -s.lx * (aimAir && s.boost ? 0.45 : 0.25) - (this.airDashT >= 0 ? this.airDashDir * 0.35 : 0);
     this.bank += (bankTarget - this.bank) * (1 - Math.exp(-dt * 5));
     const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.landed ? this.skateK * 0.2 * Math.min(1, Math.max(0, this.walkV) / (SKATE_SPEED * this.scale)) : this.speed * 0.02);
     const q = this.suit.root.quaternion;
@@ -1087,7 +1131,7 @@ export class Pilot {
     this.suit.setPose(pose, this.landed ? (this.landT >= 0 && this.landT < 0.15 ? 26 : 30) : nearGround ? 10 : 8);
     // coming in to land the thrusters flare to slow the drop
     const flare = nearGround ? Math.max(0.55, 1 - this.altitude / (5 * sc)) * 0.9 : 0;
-    this.suit.setFlames(this.landed ? Math.max(this.dashT >= 0 ? 0.9 * (1 - this.dashT / DASH_TIME) : 0, this.skateK * (0.5 + 0.4 * Math.min(1, this.speed / (SKATE_SPEED * sc)))) : Math.max(0.25, thrust, this.tilt * 0.5, flare), this.boosting || this.dashT >= 0 || this.skateK > 0.5, this.t, dt);
+    this.suit.setFlames(this.landed ? Math.max(this.dashT >= 0 ? 0.9 * (1 - this.dashT / DASH_TIME) : 0, this.skateK * (0.5 + 0.4 * Math.min(1, this.speed / (SKATE_SPEED * sc)))) : Math.max(0.25, thrust, this.tilt * 0.5, flare, this.airDashT >= 0 ? 0.95 : aimAir && s.boost ? 0.6 : 0), this.boosting || this.dashT >= 0 || this.airDashT >= 0 || this.skateK > 0.5, this.t, dt);
     this.suit.setGimbal(this.landed ? 0 : s.ly, this.landed ? 0 : -s.lx);
     // blaster recoil: each gun jolts back along the arm when it fires
     for (let i = 0; i < 2; i++) {
