@@ -682,9 +682,9 @@ const lookLabel = () => 'LOOK: ' + (realLook ? 'REALISTIC' : 'COMIC');
 function setPicture(real: boolean) { realLook = real; document.body.classList.toggle('real', real); store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(skyId, true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
-  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: hold A to fly (let go to brake to a hover and land) · left stick steer · RT fire · hold LT to aim and lock on · LB boost · RB special (missiles when locked on, otherwise the big laser) · B dash and barrel roll · hold Y shield · right stick look · R3 camera. On the ground the left stick runs and strafes, the right stick turns and LB sprints.';
-  if (isTouch) return 'Touch: FLY on/off (off brakes to a hover and lands you) · drag left side to steer · hold BOOST · FIRE · AIM on/off (drag the right side to turn, keep a drone in the crosshair to lock on) · SPECIAL (missiles when locked on, otherwise the big laser) · ROLL dashes and barrel rolls · hold SHIELD · CAM swaps view. On the ground the stick runs and strafes and BOOST sprints.';
-  return 'Keys: hold Space to fly (let go to brake to a hover and land) · WASD steer · left mouse or F fire · hold right mouse or V to aim and lock on · Shift boost · Q special (missiles when locked on, otherwise the big laser) · R dash and barrel roll · hold G shield · C camera. On the ground WASD runs and strafes, the arrow keys turn and Shift sprints.';
+  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: hold A to fly (let go to brake to a hover and land) · left stick steer · RT fire · hold LT to aim and lock on · LB boost · RB special (missiles when locked on, otherwise the big laser) · B dash and barrel roll · hold Y shield · right stick look · R3 camera. On the ground the left stick runs and strafes, the right stick turns and LB hovers on your boot jets to zoom along the ground.';
+  if (isTouch) return 'Touch: FLY on/off (off brakes to a hover and lands you) · drag left side to steer · hold BOOST · FIRE · AIM on/off (drag the right side to turn, keep a drone in the crosshair to lock on) · SPECIAL (missiles when locked on, otherwise the big laser) · ROLL dashes and barrel rolls · hold SHIELD · CAM swaps view. On the ground the stick runs and strafes and BOOST hovers you along on your boot jets.';
+  return 'Keys: hold Space to fly (let go to brake to a hover and land) · WASD steer · left mouse or F fire · hold right mouse or V to aim and lock on · Shift boost · Q special (missiles when locked on, otherwise the big laser) · R dash and barrel roll · hold G shield · C camera. On the ground WASD runs and strafes, the arrow keys turn and Shift hovers you along on your boot jets.';
 }
 
 // photo mode: everything stands still, the camera flies right round the suit, pick a pose and SNAP
@@ -1468,7 +1468,7 @@ function step(dt: number) {
       timerEl.textContent = missionId === 'free' ? '' : fmt(st.time);
       hintEl.textContent = st.hint;
       if (pilot.justLanded && input.touch.active) setFly(false);
-      if (pilot.landed) hintEl.textContent = input.lastDevice === 'pad' ? 'On foot! Left stick run + strafe · right stick turn · LB sprint · B dash · A fly' : input.touch.active ? 'On foot! Stick run + strafe · drag right to turn · BOOST sprint · ROLL dash' : 'On foot! WASD run + strafe · arrows turn · Shift sprint · R dash · Space fly';
+      if (pilot.landed) hintEl.textContent = input.lastDevice === 'pad' ? 'On foot! Left stick run + strafe · right stick turn · LB hover boost · B dash · A fly' : input.touch.active ? 'On foot! Stick run + strafe · drag right to turn · BOOST hover · ROLL dash' : 'On foot! WASD run + strafe · arrows turn · Shift hover boost · R dash · Space fly';
       (gauge.querySelector('.spd') as HTMLElement).innerHTML = pilot.kmh + '<small>KM/H</small>';
       const bb = gauge.querySelector('#boostbar') as HTMLElement;
       (bb.firstChild as HTMLElement).style.transform = `scaleX(${pilot.boostTank.toFixed(3)})`;
