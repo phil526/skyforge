@@ -186,6 +186,21 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 #flash { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; font-family: var(--comic); font-size: clamp(60px, 14vw, 150px); color: var(--yellow); -webkit-text-stroke: 3px var(--ink); text-shadow: 6px 6px 0 var(--ink); opacity: 0; transform: scale(.6) rotate(-6deg); transition: opacity .2s, transform .25s cubic-bezier(.2,1.6,.4,1); }
 #flash.on { opacity: 1; transform: scale(1) rotate(-6deg); }
 
+
+/* ----- realistic look: a quiet film-style HUD (titles and panels only; touch buttons unchanged) */
+body.real #hud .panel { background: rgba(8,12,16,.42); color: #f2f4f2; border: 1px solid rgba(255,255,255,.22); box-shadow: none; border-radius: 6px; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+body.real #obj .t { font-family: var(--body); font-weight: 900; font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: #ffb066; }
+body.real #obj .p, body.real #gauge .spd { font-family: var(--body); font-weight: 800; font-size: 22px; letter-spacing: .04em; }
+body.real #obj .c { color: rgba(255,255,255,.7); }
+body.real #gauge .lbl { color: rgba(255,255,255,.75); letter-spacing: .14em; }
+body.real #boostbar, body.real #shieldbar { border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.12); }
+body.real #timer { font-family: var(--body); font-weight: 800; font-size: 24px; -webkit-text-stroke: 0; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+body.real #hint { font-family: var(--body); font-weight: 800; font-size: 14px; letter-spacing: .12em; text-transform: uppercase; color: #fff; -webkit-text-stroke: 0; text-shadow: 0 1px 5px rgba(0,0,0,.75); }
+body.real #flash { font-family: var(--body); font-weight: 900; font-size: clamp(28px, 5vw, 58px); letter-spacing: .22em; text-transform: uppercase; color: #fff; -webkit-text-stroke: 0; text-shadow: 0 2px 18px rgba(0,0,0,.55); transform: scale(.94); }
+body.real #flash.on { transform: scale(1); }
+body.real #map { border: 2px solid rgba(255,255,255,.55); box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+body.real #pausebtn { background: rgba(8,12,16,.45); color: #fff; border: 1px solid rgba(255,255,255,.3); box-shadow: none; }
+
 /* ----- touch controls */
 #touch { position: fixed; inset: 0; pointer-events: none; }
 #touch .zone { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; pointer-events: auto; }

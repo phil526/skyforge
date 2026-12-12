@@ -279,7 +279,24 @@ class Sfx {
     if (!a.s && level > 0.001) { a.s = this.loopSrc(key); if (a.s) a.s.connect(a.g); }
     a.g.gain.setTargetAtTime(clamp(level, 0, 1) * vol, ctx.currentTime, 0.5);
   }
-  ambienceOff() { for (const k of this.amb.keys()) this.ambience(k, 0); this.cityBed(0, 0); }
+  ambienceOff() { for (const k of this.amb.keys()) this.ambience(k, 0); this.cityBed(0, 0); this.waterfall(0); }
+
+  // ---- the Palm Cove waterfall: a synthesised roar (deep rumble + white-water hiss), level 0..1
+  private fall: { g: GainNode } | null = null;
+  waterfall(level: number) {
+    const ctx = this.ctx; if (!ctx) return;
+    if (!this.fall) {
+      if (level < 0.01) return;
+      const g = ctx.createGain(); g.gain.value = 0; g.connect(this.master);
+      const a = this.noiseSrc(true), lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 0.4;
+      const ag = ctx.createGain(); ag.gain.value = 1.1; a.connect(lp).connect(ag).connect(g); a.start();
+      const b = this.noiseSrc(true), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2200; bp.Q.value = 0.5;
+      const bg = ctx.createGain(); bg.gain.value = 0.35; b.connect(bp).connect(bg).connect(g); b.start(ctx.currentTime, 0.37);
+      const lfo = ctx.createOscillator(); lfo.frequency.value = 0.23; const lg = ctx.createGain(); lg.gain.value = 0.12; lfo.connect(lg).connect(ag.gain); lfo.start();
+      this.fall = { g };
+    }
+    this.fall.g.gain.setTargetAtTime(clamp(level, 0, 1) * 0.5, ctx.currentTime, 0.4);
+  }
 
   // ---- city sounds (Version 14), all synthesised: crowd murmur, the fountain, car horns, buses, pigeons
   private city: { fG: GainNode; cG: GainNode; voices: { f1: BiquadFilterNode; f2: BiquadFilterNode; g: GainNode; next: number }[] } | null = null;

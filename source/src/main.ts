@@ -678,7 +678,7 @@ function openPauseAgain() {
   pauseMenu.onBack = () => closePause();
 }
 const lookLabel = () => 'LOOK: ' + (realLook ? 'REALISTIC' : 'COMIC');
-function setPicture(real: boolean) { realLook = real; store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(skyId, true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
+function setPicture(real: boolean) { realLook = real; document.body.classList.toggle('real', real); store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(skyId, true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
   if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT stop · B barrel roll · hold Y shield · right stick look · R3 camera. To land: stop near the ground and let go of RT. On the ground the stick walks and A runs.';
@@ -1224,7 +1224,7 @@ function disposeFlight() {
   if (pilot) { pilot.dispose(); pilot = null; }
   if (flightSuit) { flightSuit.dispose(); flightSuit = null; }
   sfx.stopEngine();
-  sfx.setRain(0);
+  sfx.setRain(0); sfx.waterfall(0);
 }
 
 function endFlight() {
@@ -1430,6 +1430,7 @@ function step(dt: number) {
       world.update(dt, flightCam, pilot.pos, pilot.vel);
       grass?.update(dt, pilot.pos, false);
       jungle?.update(dt, pilot.pos, realLook);
+      sfx.waterfall(Math.max(0, 1 - flightCam.position.distanceTo(world!.river.fallBase) / 160) ** 1.6);
       world.cityLife.screenCam(renderer, pilot.pos);
       const st = mission.update(dt);
       fun?.update(dt, flightCam);
