@@ -621,11 +621,7 @@ export class Workshop {
     mergeStatic(statics);
     // test-fire target on a stand
     this.target = new THREE.Group();
-    const tStand = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 1.4, 8), dark); tStand.position.y = 0.7; this.target.add(tStand);
-    const tBase = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 0.08, 16), dark); tBase.position.y = 0.04; this.target.add(tBase);
-    ['#ffffff', '#d41c1c', '#ffffff', '#d41c1c', '#ffd23a'].forEach((c, i) => {
-      const d = new THREE.Mesh(new THREE.CylinderGeometry(0.55 - i * 0.11, 0.55 - i * 0.11, 0.05 + i * 0.01, 28), toon(c)); d.rotation.x = Math.PI / 2; d.position.set(0, 1.55, i * 0.006); this.target.add(d);
-    });
+    { const t = prop('ws_target'); t.scale.setScalar(1.09); this.target.add(t); }   // Blender (mission_props.py)
     this.target.position.set(-4.4, 0, 2.9); this.target.lookAt(0, 0, 0); s.add(this.target);
 
     // ---------------- hologram table
@@ -666,7 +662,7 @@ export class Workshop {
         const r = new THREE.Mesh(new THREE.CircleGeometry(0.1, 12).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#c8d0dc', transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
         r.position.set(x, 0.07, z); o.add(r); rotors.push(r);
       }
-      if (i === 1) { const box = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.22), toon('#ff8514')); box.position.y = -0.2; o.add(box); }
+      if (i === 1) { const box = prop('m_parcel'); box.scale.setScalar(0.2); box.position.y = -0.2; o.add(box); }
       s.add(o);
       const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...(p as [number, number, number]))), true, 'centripetal');
       this.drones.push({ o, rotors, curve, u: Math.random(), speed: 1.1 + i * 0.2, prev: curve.getPointAt(0), bank: 0 });

@@ -11,6 +11,7 @@ import { sfx } from './audio';
 import { Suit } from './suit';
 import { Loadout } from './parts';
 import { profile, saveProfile, CHALLENGES, TRAILS } from './profile';
+import { prop, propParts } from './props';
 
 export interface FunHooks {
   /** a stunt landed: its name, points (after the combo), combo multiplier, flight total */
@@ -62,13 +63,14 @@ export function starSpots(world: World): THREE.Vector3[] {
   return out.slice(0, 100);
 }
 
+/** Version 28: the gem-cut star is a Blender model (mission_props.glb, 'm_star'), flat faceted shading */
 function starGeometry() {
-  const s = new THREE.Shape();
-  for (let i = 0; i < 10; i++) { const a = Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? 0.55 : 1.3; if (i) s.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); else s.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); }
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth: 0.35, bevelEnabled: true, bevelThickness: 0.15, bevelSize: 0.12, bevelSegments: 1 });
-  g.center();
-  return g;
+  const g = propParts('m_star')[0].geo.clone();
+  for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k);
+  const ng = g.index ? g.toNonIndexed() : g;
+  ng.computeVertexNormals();
+  ng.center();
+  return ng;
 }
 
 /** A long soft smoke trail with a colour per point (rainbow, sparkle). */
@@ -166,7 +168,7 @@ export class Fun {
     this.got = new Set(profile.stars);
     // ---- stars
     this.spots = starSpots(world);
-    this.starMesh = new THREE.InstancedMesh(starGeometry(), new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd84a').multiplyScalar(1.35) }), this.spots.length);
+    this.starMesh = new THREE.InstancedMesh(starGeometry(), new THREE.MeshLambertMaterial({ color: '#ffd84a', emissive: new THREE.Color('#ffb21a').multiplyScalar(0.55), flatShading: true }), this.spots.length);
     this.starMesh.frustumCulled = false;
     this.group.add(this.starMesh);
     const gp = new Float32Array(this.spots.length * 3);
@@ -235,8 +237,7 @@ export class Fun {
       if (this.world.boxes.some((b) => p.x > b.min.x - 12 && p.x < b.max.x + 12 && p.z > b.min.z - 12 && p.z < b.max.z + 12 && p.y < b.max.y + 12)) p.y += 60;
       const g = new THREE.Group();
       const ring = new THREE.Mesh(new THREE.TorusGeometry(7, 0.55, 8, 40), new THREE.MeshBasicMaterial({ color: new THREE.Color('#40f2ff').multiplyScalar(1.6) }));
-      const outer = new THREE.Mesh(new THREE.TorusGeometry(8.2, 0.25, 6, 40), new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-      g.add(ring, outer);
+      g.add(ring, prop('m_gate', { cast: false }));
       // chevrons pointing through
       for (let k = 0; k < 3; k++) {
         const ch = new THREE.Mesh(new THREE.ConeGeometry(1.1, 1.6, 3), new THREE.MeshBasicMaterial({ color: new THREE.Color('#9ffaff').multiplyScalar(1.4), transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false }));

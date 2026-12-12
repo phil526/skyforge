@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { World, terrainHeight } from './world';
 import { Pilot, Target } from './flight';
 import { sfx } from './audio';
-import { prop } from './props';
+import { prop, tintedProp, propParts } from './props';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Sentries } from './sentry';
 import { holoGridMaterial, holoSkin } from './holo';
 import { VALLEY_RIVER, vCentre } from './valley';
@@ -62,41 +63,24 @@ export function buildRange(world: World) {
   return g;
 }
 
+// Version 28: the mission objects are Blender models (tools/blender/mission_props.py)
 function makeBalloon(color: string) {
   const g = new THREE.Group();
-  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
-  const x = cv.getContext('2d')!;
-  for (let i = 0; i < 4; i++) { x.fillStyle = i % 2 ? '#ffffff' : color; x.fillRect(0, i * 16, 64, 16); }
-  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
-  const b = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 12), new THREE.MeshToonMaterial({ map: tex, gradientMap: toonG }));
-  b.scale.y = 1.15; g.add(b);
-  const knot = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.6, 8), toon(color)); knot.position.y = -2.6; knot.rotation.x = Math.PI; g.add(knot);
-  const str = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 6, 4), new THREE.MeshBasicMaterial({ color: '#333' })); str.position.y = -5.8; g.add(str);
+  g.add(tintedProp('m_balloon', color, { cast: false }));
   return g;
 }
 
 function makeDrone() {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.SphereGeometry(1.1, 14, 10), toon('#f0f0f2')); body.scale.y = 0.7; g.add(body);
-  const band = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.18, 6, 20).rotateX(Math.PI / 2), toon('#cc1a1a')); g.add(band);
-  const eye = new THREE.Mesh(new THREE.CircleGeometry(0.45, 14), new THREE.MeshBasicMaterial({ color: '#40f2ff' })); eye.position.z = 1.05; g.add(eye);
-  for (const s of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.7), toon('#cc1a1a')); wing.position.x = s * 1.7; wing.rotation.z = s * 0.2; g.add(wing);
-  }
+  g.add(prop('m_drone', { cast: false }));
   return g;
 }
 
 function makePerson(shirt: string) {
   const g = new THREE.Group();
-  const skin = toon('#c98b5e');
-  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.25), toon('#2a3c6b')); legs.position.y = 0.4; g.add(legs);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.3), toon(shirt)); body.position.y = 1.1; g.add(body);
-  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.12, 0.32), toon('#f2f26a')); vest.position.y = 1.15; g.add(vest);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), skin); head.position.y = 1.6; g.add(head);
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.23, 12, 8, 0, Math.PI * 2, 0, 1.3), toon('#ff8514')); cap.position.y = 1.65; g.add(cap);
-  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), skin); armL.position.set(-0.33, 1.1, 0); g.add(armL);
-  const wave = new THREE.Group(); wave.position.set(0.3, 1.35, 0); g.add(wave);
-  const armR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), skin); armR.position.y = 0.25; wave.add(armR);
+  g.add(tintedProp('m_person', shirt));
+  const wave = new THREE.Group(); wave.position.set(0.3, 1.36, 0); g.add(wave);
+  wave.add(tintedProp('m_person_arm', shirt));
   g.userData.wave = wave;
   g.scale.setScalar(1.3);
   return g;
@@ -104,13 +88,7 @@ function makePerson(shirt: string) {
 
 function makeParcel(pizza: boolean) {
   const g = new THREE.Group();
-  if (pizza) {
-    const box = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.3, 1.6), toon('#f2e2c0')); g.add(box);
-    const lid = new THREE.Mesh(new THREE.CircleGeometry(0.5, 14).rotateX(-Math.PI / 2), toon('#cc1a1a')); lid.position.y = 0.16; g.add(lid);
-  } else {
-    const box = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 1.1), toon('#b8844a')); g.add(box);
-    const tape = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.94, 0.25), toon('#ff8514')); g.add(tape);
-  }
+  g.add(prop(pizza ? 'm_pizza' : 'm_parcel', { cast: false }));
   return g;
 }
 
@@ -126,14 +104,28 @@ function makePad(col: string) {
   return g;
 }
 
+/** A race ring: 16 Blender blocks merged into one mesh per material, plus the code glow. */
+const ringGeoCache = new Map<number, THREE.Mesh[]>();
 function makeRing(r: number) {
   const g = new THREE.Group();
-  const seg = 16;
-  for (let i = 0; i < seg; i++) {
-    const a = (i / seg) * Math.PI * 2;
-    const block = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.2, 1.6), toon(i % 2 ? '#ff8514' : '#ffb347'));
-    block.position.set(Math.cos(a) * r, Math.sin(a) * r, 0); block.rotation.z = a; g.add(block);
+  let meshes = ringGeoCache.get(r);
+  if (!meshes) {
+    const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const seg = 16, m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+    for (let i = 0; i < seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      m4.compose(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0), q.setFromAxisAngle(new THREE.Vector3(0, 0, 1), a), new THREE.Vector3(1, 1, 1));
+      for (const { geo, mat } of propParts(i % 2 ? 'm_ring_a' : 'm_ring_b')) {
+        const gg = geo.clone().applyMatrix4(m4);
+        for (const k of Object.keys(gg.attributes)) if (k !== 'position' && k !== 'normal') gg.deleteAttribute(k);
+        if (!byMat.has(mat)) byMat.set(mat, []);
+        byMat.get(mat)!.push(gg.index ? gg.toNonIndexed() : gg);
+      }
+    }
+    meshes = [...byMat].map(([mat, list]) => new THREE.Mesh(mergeGeometries(list)!, mat));
+    ringGeoCache.set(r, meshes);
   }
+  for (const m of meshes) g.add(new THREE.Mesh(m.geometry, m.material));
   const glow = new THREE.Mesh(new THREE.TorusGeometry(r, 0.35, 6, 40), new THREE.MeshBasicMaterial({ color: '#fff2a8', transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
   g.add(glow);
   g.userData.glow = glow;
