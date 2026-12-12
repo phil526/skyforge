@@ -72,6 +72,9 @@ export class Sentries {
   blocks = 0; hits = 0; bounced = 0;
   private warnCd = 0;
   onHurt: (() => void) | null = null;
+  /** orange rings on the ground under each sentry (like the enemy markers in a shooter), one instanced mesh */
+  private rings: THREE.InstancedMesh | null = null;
+  private ringM = new THREE.Matrix4(); private ringQ = new THREE.Quaternion(); private ringS = new THREE.Vector3(); private ringP = new THREE.Vector3();
 
   constructor(private scene: THREE.Scene, private world: World, private pilot: Pilot) {
     scene.add(this.group);
@@ -84,6 +87,11 @@ export class Sentries {
       }
     });
     void this.world;
+    const rg = new THREE.RingGeometry(0.78, 1, 40).rotateX(-Math.PI / 2);
+    const rm = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.55, 0.12), transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    this.rings = new THREE.InstancedMesh(rg, rm, this.list.length);
+    this.rings.frustumCulled = false;
+    this.group.add(this.rings);
   }
 
   private add(home: THREE.Vector3, nest: number) {
@@ -109,7 +117,7 @@ export class Sentries {
       alert: false, ang: Math.random() * Math.PI * 2, dir: Math.random() < 0.5 ? 1 : -1, rad: 24 + Math.random() * 12, hgt: 3 + Math.random() * 7,
       fireCd: 1.5 + Math.random() * 2.5, burst: 0, burstCd: 0, seed: Math.random() * 10, nest,
     };
-    s.t = { kind: 'drone', obj, radius: 1.7, alive: true, color: new THREE.Color('#ff3a1a'), hp: 2, sentry: true };
+    s.t = { kind: 'drone', obj, radius: 1.7, alive: true, color: new THREE.Color('#ff3a1a'), hp: 2, sentry: true, health: 560, maxHealth: 560 };
     this.list.push(s); this.targets.push(s.t);
   }
 
@@ -167,6 +175,19 @@ export class Sentries {
       }
     }
     void anyAlert;
+    // ground rings: follow each sentry over the ground, pulse gently, gone once it is knocked out
+    if (this.rings) {
+      this.list.forEach((s, i) => {
+        const o = s.obj.position;
+        const gy = Math.max(terrainHeight(o.x, o.z), 0) + 0.15;
+        const h = o.y - gy;
+        const r = s.t.alive && h < 70 ? 2.6 * (1 + Math.sin(time * 4 + s.seed) * 0.06) * (s.alert ? 1.15 : 1) : 0.0001;
+        this.ringP.set(o.x, gy, o.z); this.ringS.set(r, 1, r);
+        this.ringM.compose(this.ringP, this.ringQ, this.ringS);
+        this.rings!.setMatrixAt(i, this.ringM);
+      });
+      this.rings.instanceMatrix.needsUpdate = true;
+    }
     this.updateBolts(dt);
   }
 
@@ -226,7 +247,7 @@ export class Sentries {
         for (const s of this.list) {
           if (!s.t.alive || s.obj.position.distanceTo(b.m.position) > 2.4) continue;
           this.bounced++;
-          s.t.hp = 1; p.hit(s.t);
+          s.t.hp = 1; p.hit(s.t, 9999);
           dead = true; break;
         }
       }

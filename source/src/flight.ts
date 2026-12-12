@@ -9,6 +9,7 @@ import { comicWordAt } from './comic';
 import { GLOW_HDR } from './suit';
 import { WeaponFx, Ribbon } from './weaponfx';
 import { wsProp } from './wsprops';
+import type { CombatHud } from './combathud';
 
 const ORANGE = new THREE.Color('#ffb347'), SPARK = new THREE.Color('#ffd27a'), WATER = new THREE.Color('#e8f6ff');
 let boltGeo: THREE.BufferGeometry | null = null, boltCoreGeo: THREE.BufferGeometry | null = null;
@@ -68,9 +69,12 @@ export interface Target {
   /** hits it takes to knock out (sentries), 1 if not set */
   hp?: number;
   sentry?: boolean;
+  /** damage points left and the full amount (sentries): damage numbers and health bars use them */
+  health?: number;
+  maxHealth?: number;
 }
 
-interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean; seed: number; age: number }
+interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean; seed: number; age: number; dmg: number; point?: THREE.Vector3 }
 
 const ROLL_TIME = 0.6;
 
@@ -146,6 +150,10 @@ const HERO_LAND: Pose = {
 /** special attacks every suit has: a homing-missile volley and the big chest laser (seconds) */
 export const MISSILE_CD = 4, MEGA_CD = 7;
 const MEGA_CHARGE = 0.35, MEGA_FIRE = 1.15, MEGA_LEN = 300;
+/** aim mode (Version 20): the wrist blasters' magazine, reload time, how many targets can be locked and how long a lock takes */
+export const MAG = 40;
+const RELOAD = 1.3, MAX_LOCK = 4, LOCK_TIME = 0.45;
+interface LockState { t: Target; k: number; on: boolean; out: number; obj: THREE.Object3D }
 
 export class Pilot {
   suit: Suit;
@@ -163,7 +171,15 @@ export class Pilot {
   private boostEmpty = false;
   /** barrel roll: time into the roll (<0 = not rolling), direction (+1 right, -1 left) */
   private missileCd = 0; private megaCd = 0; private megaT = -1;
-  private volley: { t: number; dir: THREE.Vector3; target?: Target; side: number }[] = [];
+  private volley: { t: number; dir: THREE.Vector3; target?: Target; side: number; point?: THREE.Vector3 }[] = [];
+  // ---- aim mode: over-the-shoulder camera, crosshair, ammo, lock-on
+  aiming = false; aimK = 0; aimPitch = 0;
+  ammo = MAG; reloadT = 0; reloadDur = RELOAD; private idleFireT = 0;
+  aimPoint = new THREE.Vector3(); aimTarget: Target | null = null;
+  locks: LockState[] = [];
+  private walkS = 0;
+  /** the combat HUD (damage numbers, hit marker); main.ts sets it */
+  chud: CombatHud | null = null;
   private mega: THREE.Group | null = null; private megaGlow: THREE.Mesh | null = null;
   private rollT = -1; private rollDir = 1; private rollCd = 0; private lastSide = 1; rollA = 0;
   landed = false;
@@ -332,6 +348,15 @@ export class Pilot {
     return out.set(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
   }
 
+  /** where shots and specials go: the crosshair while aiming, the helmet view, or straight ahead */
+  shotDir(out = new THREE.Vector3()) {
+    if (this.aimK > 0.5 || this.cam === 'helmet') return this.camera.getWorldDirection(out);
+    return this.forward(out);
+  }
+  /** the aim direction from the suit's heading and the aim pitch */
+  sight(out = new THREE.Vector3()) {
+    return out.set(Math.sin(this.yaw) * Math.cos(this.aimPitch), Math.sin(this.aimPitch), Math.cos(this.yaw) * Math.cos(this.aimPitch));
+  }
   get speed01() { return Math.min(1, this.speed / (this.params.topSpeed * this.params.boostMult)); }
 
   /** Kilometres per hour shown on the HUD (exaggerated for fun). */
@@ -339,19 +364,30 @@ export class Pilot {
 
   fire(press: boolean) {
     if (!press) return;
-    const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
-    this.firingT = 0.35;
-    // wrist blasters: a bolt every 0.12 s, left and right in turn
-    if (this.blastCd <= 0) {
+    const fwd = this.shotDir();
+    this.firingT = 0.35; this.idleFireT = 0;
+    const aimed = this.aimK > 0.5;
+    // wrist blasters: a bolt every 0.12 s, left and right in turn, 40 to a magazine
+    if (this.blastCd <= 0 && this.reloadT <= 0 && this.ammo > 0) {
       this.blastCd = 0.12;
+      this.ammo--;
+      if (this.ammo <= 0) this.startReload();
       const side = this.blastSide; this.blastSide ^= 1;
       const b = this.blasters[side];
       const mz = (b.userData.muzzle as number[] | undefined) || [0, 0, 0.2];
       const muzzle = b.localToWorld(new THREE.Vector3(mz[0], mz[1], mz[2] + 0.02));
       // a little help aiming: bolts bend towards a target close to straight ahead
-      const aim = this.pickTarget(muzzle, fwd, 1, 0.12, 220)[0];
-      const dir = aim ? aim.obj.position.clone().sub(muzzle).normalize() : fwd.clone();
-      this.launch('bolt', muzzle, dir.multiplyScalar(200 + this.speed));
+      let dir: THREE.Vector3;
+      if (aimed) {
+        // aiming: every bolt flies from the wrist to the point under the crosshair, with a tiny spread
+        const to = this.aimTarget && this.aimTarget.alive ? this.aimTarget.obj.position : this.aimPoint;
+        dir = to.clone().sub(muzzle).normalize();
+        dir.x += (Math.random() - 0.5) * 0.008; dir.y += (Math.random() - 0.5) * 0.008; dir.z += (Math.random() - 0.5) * 0.008; dir.normalize();
+      } else {
+        const aim = this.pickTarget(muzzle, fwd, 1, 0.12, 220)[0];
+        dir = aim ? aim.obj.position.clone().sub(muzzle).normalize() : fwd.clone();
+      }
+      this.launch('bolt', muzzle, dir.multiplyScalar(220 + this.speed));
       this.wfx.flash(muzzle, this.boltMat.color, 1.3 * this.scale, 0.07);
       // a hot spark kicks out of the side vent and drops away
       const out = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw)).multiplyScalar(side ? 1 : -1);
@@ -359,7 +395,7 @@ export class Pilot {
       this.wfx.sparks.emit(muzzle, ev, 0.55, SPARK, 0.22 * this.scale, 0.6, 22);
       this.recoil[side] = 1;
       sfx.pew(side ? 1 : -1);
-      if (this.pewCd <= 0) { this.pewCd = 1.4; this.word('PEW-PEW!', muzzle.clone().addScaledVector(fwd, 7).add(new THREE.Vector3(0, 1.6 * this.scale, 0)), { size: 34, fill: '#bff9ff', burst: '#1fd8ff' }); }
+      if (!aimed && this.pewCd <= 0) { this.pewCd = 1.4; this.word('PEW-PEW!', muzzle.clone().addScaledVector(fwd, 7).add(new THREE.Vector3(0, 1.6 * this.scale, 0)), { size: 34, fill: '#bff9ff', burst: '#1fd8ff' }); }
     }
     // a weapon part adds its own special shot on top
     if (this.weapon === 'none' || this.fireCd > 0) return;
@@ -392,6 +428,67 @@ export class Pilot {
     }
   }
 
+  private startReload() {
+    if (this.reloadT > 0) return;
+    this.reloadT = this.reloadDur = RELOAD;
+    sfx.blip(700, 0.06); sfx.clunk(2.2);
+  }
+
+  /** what is under the crosshair: the nearest target along the camera's ray (a little forgiving), else the ground, else far away */
+  private updateAim() {
+    const cam = this.camera;
+    const o = cam.position, d = cam.getWorldDirection(tmpV2);
+    let best = 400, hitT: Target | null = null;
+    for (const t of this.targets) {
+      if (!t.alive) continue;
+      const rel = tmpV.copy(t.obj.position).sub(o);
+      const along = rel.dot(d);
+      if (along < 3 || along > best) continue;
+      const off2 = rel.lengthSq() - along * along;
+      const r = t.radius * 1.35 + along * 0.012;
+      if (off2 < r * r) { best = along; hitT = t; }
+    }
+    let far = best;
+    for (let s = 4; s < far; s += 4) {
+      const x = o.x + d.x * s, y = o.y + d.y * s, z = o.z + d.z * s;
+      if (y < Math.max(0, this.world.groundAt(x, z))) { far = s; hitT = null; break; }
+    }
+    this.aimTarget = hitT;
+    this.aimPoint.copy(o).addScaledVector(d, far);
+  }
+
+  /** lock-on while aiming: a target near the crosshair is locked after about half a second (up to four) */
+  private lockStep(dt: number) {
+    const aimed = this.aimK > 0.5;
+    const o = this.camera.position, d = this.camera.getWorldDirection(tmpV2);
+    for (let i = this.locks.length - 1; i >= 0; i--) if (!this.locks[i].t.alive) this.locks.splice(i, 1);
+    if (!aimed) {
+      for (let i = this.locks.length - 1; i >= 0; i--) { const l = this.locks[i]; l.k -= dt * 3; if (l.k <= 0) this.locks.splice(i, 1); }
+      return;
+    }
+    for (const t of this.targets) {
+      if (!t.alive) continue;
+      const rel = tmpV.copy(t.obj.position).sub(o);
+      const dist = rel.length();
+      const ang = dist > 1 ? rel.multiplyScalar(1 / dist).angleTo(d) : 9;
+      let l = this.locks.find((x) => x.t === t);
+      const inCone = dist > 6 && dist < 260 && ang < 0.17 + t.radius / Math.max(dist, 1);
+      if (inCone) {
+        if (!l) { if (this.locks.length >= MAX_LOCK) continue; l = { t, k: 0, on: false, out: 0, obj: t.obj }; this.locks.push(l); }
+        l.out = 0;
+        if (!l.on) {
+          l.k += dt / LOCK_TIME;
+          if (l.k >= 1) { l.k = 1; l.on = true; sfx.lockBeep(this.locks.filter((x) => x.on).length - 1); }
+        }
+      } else if (l) {
+        if (l.on) {
+          // a locked target stays locked while it is still roughly on screen
+          if (ang > 0.75 || dist > 300) { l.out += dt; if (l.out > 0.5) this.locks.splice(this.locks.indexOf(l), 1); }
+        } else { l.k -= dt * 2.5; if (l.k <= 0) this.locks.splice(this.locks.indexOf(l), 1); }
+      }
+    }
+  }
+
   private pickTarget(from: THREE.Vector3, fwd: THREE.Vector3, n: number, cone = 0.35, range = 150): Target[] {
     const list: { t: Target; score: number }[] = [];
     for (const t of this.targets) {
@@ -418,7 +515,7 @@ export class Pilot {
     this.beams.push({ m, t: 0.12 });
   }
 
-  private launch(kind: string, p: THREE.Vector3, v: THREE.Vector3, target?: Target) {
+  private launch(kind: string, p: THREE.Vector3, v: THREE.Vector3, target?: Target, point?: THREE.Vector3) {
     let obj: THREE.Object3D;
     if (kind === 'plasma') {
       obj = new THREE.Mesh(new THREE.SphereGeometry(0.7, 12, 8), new THREE.MeshBasicMaterial({ color: '#7dfcff', transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending }));
@@ -442,18 +539,36 @@ export class Pilot {
     obj.position.copy(p);
     if (kind !== 'plasma') obj.lookAt(tmpV.copy(p).add(v));
     this.scene.add(obj);
-    this.shots.push({ kind, obj, vel: v.clone(), life: kind === 'missile' ? 4 : kind === 'bolt' ? 0.9 : 3, target, trail: kind !== 'bolt', seed: Math.random() * 10, age: 0 });
+    const dmg = kind === 'bolt' ? 55 + Math.random() * 25 : kind === 'missile' ? 270 + Math.random() * 60 : kind === 'rocket' ? 320 : 360;
+    this.shots.push({ kind, obj, vel: v.clone(), life: kind === 'missile' ? 4 : kind === 'bolt' ? 0.9 : 3, target, trail: kind !== 'bolt', seed: Math.random() * 10, age: 0, dmg, point });
   }
 
-  hit(t: Target) {
+  /** a hit for `dmg` points (0 = the old rule: sentries take two hits, everything else pops) */
+  hit(t: Target, dmg = 0, crit = false) {
     if (!t.alive) return;
-    if (t.hp && t.hp > 1) {
+    if (t.health !== undefined) {
+      const n = Math.round((dmg > 0 ? dmg : (t.maxHealth || 560) * 0.55 + 10) * (crit ? 1.5 : 1));
+      t.health -= n;
+      const kill = t.health <= 0;
+      this.chud?.damage(t.obj.position, n, crit, kill);
+      this.chud?.hitMark(kill);
+      if (!kill) {
+        this.wfx.flash(t.obj.position, crit ? '#ffe28a' : '#ffd27a', (n > 150 ? 2.6 : 1.4) * this.scale, 0.07);
+        this.wfx.sparks.burst(t.obj.position, n > 150 ? 10 : 4, 12 * this.scale, SPARK, 0.3 * this.scale, 0.3, 6);
+        if (n > 150) sfx.clunk(1.6); else sfx.blip(crit ? 3200 : 2500, 0.035);
+        return;
+      }
+    } else if (t.hp && t.hp > 1) {
       // armoured: a spark and a clank until the last hit
       t.hp--;
       this.wfx.flash(t.obj.position, '#ffd27a', 2.2 * this.scale, 0.08);
       this.wfx.sparks.burst(t.obj.position, 8, 14 * this.scale, SPARK, 0.35 * this.scale, 0.35, 6);
       sfx.clunk(1.6);
       return;
+    }
+    if (t.health === undefined) {
+      if (t.kind === 'drone' && dmg > 0) this.chud?.damage(t.obj.position, Math.round(dmg * (crit ? 1.5 : 1)), crit, true);
+      this.chud?.hitMark(true);
     }
     t.alive = false;
     const p = t.obj.position;
@@ -547,8 +662,9 @@ export class Pilot {
   /** Homing-missile volley: six missiles that lock on to the targets ahead (fly on and pop if none). */
   homingMissiles() {
     if (this.missileCd > 0) return false;
+    if (this.aimK > 0.5) return this.aimMissiles();
     this.missileCd = MISSILE_CD;
-    const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
+    const fwd = this.shotDir();
     const aim = this.pickTarget(this.pos, fwd, 6, 0.9, 240);
     // brackets snap onto each target in turn with a beep, then the missiles go
     aim.forEach((t, i) => { this.wfx.lock(t, i * 0.06, 4.5); this.beeps.push({ t: i * 0.06, n: i }); });
@@ -563,6 +679,25 @@ export class Pilot {
     this.punchT = 0.4;
     if (!aim.length) sfx.blip(1400, 0.08);
     this.word('LOCK ON!', this.pos.clone().addScaledVector(fwd, 8).add(new THREE.Vector3(0, 2, 0)), { size: 40, fill: '#ffb347', burst: '#ff5a2a' }, true);
+    return true;
+  }
+
+  /** Aim mode: two shoulder missiles for every locked target (up to eight), or four at the crosshair if nothing is locked. */
+  private aimMissiles() {
+    this.missileCd = MISSILE_CD;
+    const locked = this.locks.filter((l) => l.on).map((l) => l.t);
+    const up = new THREE.Vector3(0, 1, 0), sight = this.camera.getWorldDirection(new THREE.Vector3());
+    const right = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    const n = locked.length ? locked.length * 2 : 4;
+    for (let i = 0; i < n; i++) {
+      const side = i % 2 ? 1 : -1;
+      // they leave the shoulder pods upwards and outwards, then curl round on to the target
+      const dir = sight.clone().multiplyScalar(0.85).addScaledVector(up, 0.42 + Math.random() * 0.2).addScaledVector(right, side * (0.35 + Math.random() * 0.25)).normalize();
+      this.volley.push({ t: 0.04 + i * 0.07, dir, side, target: locked.length ? locked[Math.floor(i / 2)] : undefined, point: locked.length ? undefined : this.aimPoint.clone() });
+    }
+    this.locks.length = 0;
+    this.punchT = 0.4; this.shake = Math.max(this.shake, 0.15);
+    if (!locked.length) sfx.blip(1400, 0.08);
     return true;
   }
 
@@ -595,14 +730,14 @@ export class Pilot {
       if (v.t > 0) continue;
       const right = tmpV.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
       const p = this.pos.clone().addScaledVector(right, v.side * 0.5 * this.scale).add(new THREE.Vector3(0, 0.4 * this.scale, 0));
-      this.launch('missile', p, v.dir.clone().multiplyScalar(45 + this.speed), v.target);
+      this.launch('missile', p, v.dir.clone().multiplyScalar((v.point || this.aimK > 0.5 ? 24 : 45) + this.speed), v.target, v.point);
       this.wfx.flash(p, '#ffcf8a', 1.6 * this.scale, 0.1);
       if (v.side > 0) sfx.whoosh();
       this.volley.splice(i, 1);
     }
     if (this.megaT < 0 || !this.mega || !this.megaGlow) return;
     this.megaT += dt;
-    const fwd = this.cam === 'helmet' ? this.camera.getWorldDirection(new THREE.Vector3()) : this.forward();
+    const fwd = this.shotDir();
     const from = this.pos.clone().addScaledVector(fwd, 0.7 * this.scale);
     const sc = this.scale;
     this.punchT = 0.3;
@@ -655,7 +790,7 @@ export class Pilot {
     for (const t of this.targets) {
       if (!t.alive) continue;
       seg.closestPointToPoint(t.obj.position, true, close);
-      if (close.distanceTo(t.obj.position) < t.radius + 2.2 * sc) this.hit(t);
+      if (close.distanceTo(t.obj.position) < t.radius + 2.2 * sc) this.hit(t, 9999);
     }
     if (Math.random() < 0.6) this.particles.burst(end, 4, 10, new THREE.Color('#9ff8ff'), 0.9, 0.4);
     if (ft >= MEGA_FIRE) {
@@ -674,6 +809,18 @@ export class Pilot {
     this.blastCd -= dt; this.pewCd -= dt; this.firingT -= dt; this.boomSfxCd -= dt; this.wobbleT -= dt; this.kickT -= dt;
     const s = input.state;
     const P = this.params;
+    // --- aim mode: the right stick turns the suit and tilts the aim, the camera moves over the shoulder
+    this.aiming = s.aim && this.rollT < 0;
+    this.aimK += ((this.aiming ? 1 : 0) - this.aimK) * (1 - Math.exp(-dt * 10));
+    if (this.aiming) {
+      this.yaw -= s.rx * 2.1 * dt;
+      this.aimPitch = Math.max(-0.6, Math.min(0.8, this.aimPitch + s.ry * 1.5 * dt));
+    } else this.aimPitch += (0 - this.aimPitch) * (1 - Math.exp(-dt * 4));
+    const aimAir = this.aiming && !this.landed;
+    // ammo: reload when empty, and top up by itself after a short rest from firing
+    this.idleFireT += dt;
+    if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { this.ammo = MAG; sfx.clunk(1.9); } }
+    else if (this.idleFireT > 1.6 && this.ammo < MAG) this.ammo = MAG; // a short rest from firing tops the magazine up quietly
     // --- boost: it lasts as long as the button is held and there is fuel. When the tank runs dry it
     // switches off smoothly and stays off until the button is let go, so it never stutters on and off.
     if (!s.boost) { this.boostEmpty = false; this.boomed = false; }
@@ -681,7 +828,7 @@ export class Pilot {
       this.boostEmpty = true;
       sfx.hiss(0.3);
     }
-    const wantBoost = s.boost && !this.boostEmpty && (this.boosting || this.boostTank > 0.08) && !this.landed && s.brake < 0.1 && (s.thrust > 0.1 || this.speed > 8);
+    const wantBoost = s.boost && !this.boostEmpty && (this.boosting || this.boostTank > 0.08) && !this.landed && !this.aiming && s.brake < 0.1 && (s.thrust > 0.1 || this.speed > 8);
     if (wantBoost && !this.boosting) {
       sfx.whoosh(); if (this.t - this.boostSaidT > 60) { this.boostSaidT = this.t; sfx.speak('c_boost'); }
       // boost kick: the camera punches out, energy rings burst out behind the suit
@@ -695,10 +842,11 @@ export class Pilot {
     const thrust = this.landed ? 0 : this.boosting ? 1 : s.thrust;
     let target = thrust * P.topSpeed * (this.boosting ? P.boostMult : 1);
     target = Math.min(target, this.speedCap);
-    const braking = s.brake > 0.1 && !this.landed;
+    // aiming in the air stops the suit like STOP does and holds it in a hover
+    const braking = (s.brake > 0.1 || aimAir) && !this.landed;
     if (braking) target = 0;
     // STOP is a hard air-brake: full speed to a hover in about half a second
-    const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (braking ? 90 + 260 * s.brake : 14);
+    const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (braking ? 90 + 260 * Math.max(s.brake, aimAir ? 0.5 : 0) : 14);
     if (!this.landed) this.speed += Math.sign(target - this.speed) * Math.min(Math.abs(target - this.speed), rate * dt);
     if (braking && !this.braked && this.speed > 18) {
       // air-brake kick: a jolt, a hiss and puffs of air thrown out in front
@@ -728,7 +876,7 @@ export class Pilot {
     this.liftT -= dt; this.justLanded = false;
     if (this.landT >= 0) { this.landT += dt; if (this.landT > 1.2) this.landT = -1; }
     if (this.landed && s.thrust > 0.1 && s.brake < 0.1 && (this.landT < 0 || this.landT > (this.landHard ? 0.4 : 0.12))) {
-      this.landed = false; this.liftT = 0.9; this.walkV = 0; this.landT = -1;
+      this.landed = false; this.liftT = 0.9; this.walkV = 0; this.walkS = 0; this.landT = -1;
       this.vel.y = 9 * this.scale; this.speed = 3; this.pos.y += 0.1; this.pitch = 0.5;
       sfx.whoosh(); this.word('LIFT OFF!', this.pos.clone().add(new THREE.Vector3(0, 2.5 * this.scale, 0)), { size: 40, fill: '#ffd23a', burst: '#1fd8ff' }, true);
     }
@@ -736,21 +884,21 @@ export class Pilot {
     const flying = this.speed > 7;
     if (this.landed) this.walkStep(dt); else {
     const turn = P.turnRate * (flying ? 1 : 1.6) * (this.boosting ? 0.8 : 1);
-    this.yaw -= s.lx * turn * dt;
+    if (!aimAir) this.yaw -= s.lx * turn * dt;
     let vy = 0;
     if (flying) {
-      const pitchTarget = s.ly * 1.15;
+      const pitchTarget = aimAir ? 0 : s.ly * 1.15;
       this.pitch += (pitchTarget - this.pitch) * (1 - Math.exp(-dt * 3.2));
     } else {
       this.pitch += (0 - this.pitch) * (1 - Math.exp(-dt * 4));
-      vy = s.ly * P.climb * (s.ly < 0 ? 1.8 : 1);
+      vy = aimAir ? (s.boost ? 5 * sc : 0) : s.ly * P.climb * (s.ly < 0 ? 1.8 : 1);
       // STOP or FLY off: the suit comes down quickly, easing off just above the ground for a soft
       // touchdown (a drop from high up keeps its speed for a super landing). Over the sea it settles
       // into a low hover just above the water.
       const gH = this.world.groundAt(this.pos.x, this.pos.z);
       const solid = gH > 0.3 || this.onRoof;
       const alt = this.pos.y - Math.max(gH, 0) - 1.05 * sc;
-      const down = this.liftT <= 0 && s.ly <= 0.1 && (s.brake > 0.1 || s.thrust < 0.1);
+      const down = !aimAir && this.liftT <= 0 && s.ly <= 0.1 && (s.brake > 0.1 || s.thrust < 0.1);
       if (down) {
         if (!this.descending) this.dropTop = alt;
         this.descending = true;
@@ -769,6 +917,12 @@ export class Pilot {
     const desired = tmpV2.copy(tmpV).multiplyScalar(this.speed);
     desired.y += vy;
     if (!flying && this.landed) desired.y = Math.max(0, desired.y);
+    if (aimAir) {
+      // hovering while aiming: the left stick slides the suit around (strafe), BOOST moves quicker and rises
+      const hv = (s.boost ? 15 : 8.5) * sc;
+      desired.x += (-Math.cos(this.yaw) * s.lx + Math.sin(this.yaw) * s.ly) * hv;
+      desired.z += (Math.sin(this.yaw) * s.lx + Math.cos(this.yaw) * s.ly) * hv;
+    }
     this.vel.lerp(desired, 1 - Math.exp(-dt * (s.brake > 0.1 ? 16 : this.descending ? 11 : 6)));
     // barrel roll: a quick sideways dodge while the suit spins once around
     if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
@@ -805,7 +959,7 @@ export class Pilot {
     }
     if (!this.landed) this.airT += dt;
     if (this.landed && !wasLanded) {
-      this.justLanded = true; this.speed = 0; this.walkV = 0; this.vel.set(0, 0, 0); this.pitch = 0; this.rollT = -1; this.rollA = 0;
+      this.justLanded = true; this.speed = 0; this.walkV = 0; this.walkS = 0; this.vel.set(0, 0, 0); this.pitch = 0; this.rollT = -1; this.rollA = 0;
       // a drop from high up ends in a super landing (fist and knee to the ground), otherwise the knees soak it up
       this.landHard = this.descending && this.dropTop > 15 * sc;
       this.landT = 0; this.descending = false;
@@ -858,7 +1012,13 @@ export class Pilot {
     const nearGround = !this.landed && this.descending && this.tilt < 0.5 && this.altitude < 5 * sc;
     let pose: Pose = this.landed ? this.groundPose() : this.tilt > 0.5 ? POSES.fly : nearGround ? LAND_PREP : POSES.hover;
     const upright = this.tilt < 0.5;
-    if (this.firingT > 0) pose = { ...pose, ...(upright ? POSES.aim2 : POSES.punch2) };
+    if (this.aimK > 0.5) {
+      // aiming: both wrist blasters held out along the line of the crosshair, head following it
+      const ap = this.aimPitch, kick = this.firingT > 0 ? Math.max(this.recoil[0], this.recoil[1]) * 0.06 : 0;
+      pose = { ...pose,
+        upperarm_L: { x: -1.5 - ap - kick, z: 0.1 }, forearm_L: { x: -0.05 }, upperarm_R: { x: -1.5 - ap - kick, z: -0.1 }, forearm_R: { x: -0.05 },
+        head: { x: -ap * 0.7 }, torso: { x: (pose.torso?.x || 0) - ap * 0.2 } };
+    } else if (this.firingT > 0) pose = { ...pose, ...(upright ? POSES.aim2 : POSES.punch2) };
     else if (this.punchT > 0 && (this.weapon === 'laser' || this.weapon === 'rockets' || this.megaT >= 0)) pose = { ...pose, ...(upright ? POSES.aim : POSES.punch) };
     this.suit.setPose(pose, this.landed ? (this.landT >= 0 && this.landT < 0.15 ? 26 : 30) : nearGround ? 10 : 8);
     // coming in to land the thrusters flare to slow the drop
@@ -917,9 +1077,11 @@ export class Pilot {
       const sh = this.shots[i];
       sh.life -= dt; sh.age += dt;
       const rocketish = sh.kind === 'missile' || sh.kind === 'rocket';
-      if (sh.kind === 'missile' && sh.target && sh.target.alive && sh.life < 3.7) {
-        const want = sh.target.obj.position.clone().sub(sh.obj.position).normalize().multiplyScalar(Math.max(120, sh.vel.length() + 80 * dt));
-        sh.vel.lerp(want, 1 - Math.exp(-dt * 5));
+      if (sh.kind === 'missile' && ((sh.target && sh.target.alive) || sh.point) && sh.age > 0.22) {
+        const goal = sh.target && sh.target.alive ? sh.target.obj.position : sh.point!;
+        // speed up to a cruise (a little faster than the suit) and curl round on to the target
+        const want = goal.clone().sub(sh.obj.position).normalize().multiplyScalar(Math.min(170, Math.max(62 + this.speed, sh.vel.length() + 50 * dt)));
+        sh.vel.lerp(want, 1 - Math.exp(-dt * (sh.age < 0.6 ? 2.2 : 6)));
       } else if (sh.kind === 'missile') sh.vel.multiplyScalar(1 + dt * 0.8);
       if (sh.kind === 'missile' && sh.age < 1.4) {
         // a little corkscrew wobble so the smoke trails curl
@@ -949,6 +1111,8 @@ export class Pilot {
       const floor = Math.max(gy, 0);
       const hitGround = p.y < floor;
       let done = sh.life <= 0 || hitGround;
+      // missiles fired at the crosshair burst when they reach that point
+      if (sh.point && !(sh.target && sh.target.alive) && p.distanceToSquared(sh.point) < 9) done = true;
       let struck = false;
       seg.set(prev, p);
       for (const t of this.targets) {
@@ -956,9 +1120,11 @@ export class Pilot {
         const rr = t.radius + (sh.kind === 'plasma' ? 2.5 : sh.kind === 'bolt' ? 0.6 * this.scale : 1.2);
         seg.closestPointToPoint(t.obj.position, true, close);
         if (close.distanceToSquared(t.obj.position) < rr * rr) {
-          this.hit(t); done = true; struck = true;
-          if (sh.kind === 'plasma' || sh.kind === 'rocket') {
-            for (const o of this.targets) if (o.alive && o.obj.position.distanceTo(p) < (sh.kind === 'plasma' ? 12 : 7)) this.hit(o);
+          // a bolt right through the middle is a weak-spot hit (more damage, a yellow number)
+          const crit = sh.kind === 'bolt' && close.distanceTo(t.obj.position) < t.radius * 0.42;
+          this.hit(t, sh.dmg, crit); done = true; struck = true;
+          if (sh.kind === 'plasma' || sh.kind === 'rocket' || sh.kind === 'missile') {
+            for (const o of this.targets) if (o !== t && o.alive && o.obj.position.distanceTo(p) < (sh.kind === 'plasma' ? 12 : sh.kind === 'missile' ? 4.5 : 7)) this.hit(o, sh.kind === 'missile' ? 90 : 200);
           }
           break;
         }
@@ -993,6 +1159,8 @@ export class Pilot {
     this.wfx.update(dt, this.camera);
     sfx.setEngine(this.landed ? 0 : thrust, this.speed01, this.boosting, s.lx);
     this.updateCamera(dt);
+    if (this.aimK > 0.3) this.updateAim(); else this.aimTarget = null;
+    this.lockStep(dt);
   }
 
   /** dust, sea wake, ground glow, wind streaks, cloud wisps, vapour cones, heat shimmer */
@@ -1137,23 +1305,28 @@ export class Pilot {
     const held = this.landT >= 0 && this.landT < (this.landHard ? 0.8 : 0.35);
     const run = s.boost;
     const max = (run ? RUN_SPEED : WALK_SPEED) * sc * (heavy > 1 ? 0.88 : 1);
-    const want = held ? 0 : s.ly > 0.1 ? s.ly * max : s.ly < -0.1 ? s.ly * max * 0.45 : 0;
+    // aiming: the suit keeps facing the crosshair, so the stick runs forward and back and strafes sideways (backwards at a fair pace)
+    const aim = this.aiming;
+    const want = held ? 0 : s.ly > 0.1 ? s.ly * max : s.ly < -0.1 ? s.ly * max * (aim ? 0.7 : 0.45) : 0;
     this.walkV += (want - this.walkV) * (1 - Math.exp(-dt * (Math.abs(want) > Math.abs(this.walkV) ? 4.5 : 7)));
-    if (!held) this.yaw -= s.lx * (run ? 1.8 : 2.4) * dt;
+    const wantS = held || !aim ? 0 : s.lx * max * 0.8;
+    this.walkS += (wantS - this.walkS) * (1 - Math.exp(-dt * (Math.abs(wantS) > Math.abs(this.walkS) ? 5 : 8)));
+    if (!held && !aim) this.yaw -= s.lx * (run ? 1.8 : 2.4) * dt;
     if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
-    this.pitch = 0; this.speed = Math.abs(this.walkV);
+    this.pitch = 0; this.speed = Math.hypot(this.walkV, this.walkS);
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    const nx = this.pos.x + fx * this.walkV * dt, nz = this.pos.z + fz * this.walkV * dt;
+    const vx = fx * this.walkV - fz * this.walkS, vz = fz * this.walkV + fx * this.walkS;
+    const nx = this.pos.x + vx * dt, nz = this.pos.z + vz * dt;
     // stop at the water's edge (FLY to cross the sea)
     if (this.onRoof || this.world.groundAt(nx, nz) > 0.3) { this.pos.x = nx; this.pos.z = nz; }
-    else this.walkV *= 0.5;
-    this.vel.set(fx * this.walkV, 0, fz * this.walkV);
+    else { this.walkV *= 0.5; this.walkS *= 0.5; }
+    this.vel.set(vx, 0, vz);
     // stay on the ground: drop down slopes and steps, the clamp below lifts up them
     this.pos.y -= 9 * dt;
     // the gait: how big the steps are and how far it has blended from a walk into a run. Turning on
     // the spot takes small steps too.
-    const v = Math.abs(this.walkV) / sc;
-    const turnStep = held ? 0 : Math.abs(s.lx) * 0.9;
+    const v = Math.hypot(this.walkV, this.walkS) / sc;
+    const turnStep = held || aim ? 0 : Math.abs(s.lx) * 0.9;
     const vv = Math.max(v, turnStep);
     const ampT = smooth01(vv / 0.5) * (0.45 + 0.55 * Math.min(1, vv / WALK_SPEED));
     this.gaitAmp += (ampT - this.gaitAmp) * (1 - Math.exp(-dt * 8));
@@ -1317,16 +1490,20 @@ export class Pilot {
     this.word(['ZAP!', 'BZZT!', 'OOF!'][Math.floor(Math.random() * 3)], this.pos.clone().add(new THREE.Vector3(0, 2.2 * this.scale, 0)), { size: 40, fill: '#ff8a5a' }, true);
   }
 
-  toggleCam() { this.cam = this.cam === 'chase' ? 'helmet' : 'chase'; this.suit.joints.head.visible = this.cam === 'chase'; }
+  toggleCam() { this.cam = this.cam === 'chase' ? 'helmet' : 'chase'; }
 
   private updateCamera(dt: number) {
     const s = input.state;
-    this.lookYaw += ((s.rx * 2.2) - this.lookYaw) * (1 - Math.exp(-dt * 5));
-    this.lookPitch += ((s.ry * 0.8) - this.lookPitch) * (1 - Math.exp(-dt * 5));
+    // while aiming the right stick turns the suit, so the free look settles back
+    const freeLook = this.aiming ? 0 : 1;
+    this.lookYaw += ((s.rx * 2.2 * freeLook) - this.lookYaw) * (1 - Math.exp(-dt * 5));
+    this.lookPitch += ((s.ry * 0.8 * freeLook) - this.lookPitch) * (1 - Math.exp(-dt * 5));
     const cam = this.camera;
     const fwd = this.forward(new THREE.Vector3());
     const sc = this.scale;
-    if (this.cam === 'helmet') {
+    const helmet = this.cam === 'helmet' && this.aimK < 0.5;
+    this.suit.joints.head.visible = !helmet;
+    if (helmet) {
       const head = this.suit.joints.head.getWorldPosition(new THREE.Vector3());
       cam.position.copy(head).addScaledVector(fwd, 0.25 * sc).add(new THREE.Vector3(0, 0.2 * sc, 0));
       const look = cam.position.clone().addScaledVector(fwd, 10);
@@ -1353,14 +1530,28 @@ export class Pilot {
       if (real) look.y += (this.landed ? 0.55 : 0.35) * sc;
       this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
       cam.up.set(0, 1, 0);
+      cam.position.copy(this.camPos);
       cam.lookAt(this.camLook);
+      if (this.aimK > 0.002) {
+        // over the right shoulder, looking down the line of the crosshair
+        const k = this.aimK * this.aimK * (3 - 2 * this.aimK);
+        const sight = this.sight(tmpV);
+        const sp = tmpV2.set(this.pos.x - Math.cos(this.yaw) * 1.15 * sc, this.pos.y + (this.landed ? 0.75 : 0.7) * sc, this.pos.z + Math.sin(this.yaw) * 1.15 * sc)
+          .addScaledVector(sight, -4.3 * sc);
+        const gy = Math.max(this.world.groundAt(sp.x, sp.z), 0) + 0.5 * sc;
+        if (sp.y < gy) sp.y = gy;
+        cam.position.lerp(sp, k);
+        const lookAt = sp.addScaledVector(sight, 60);
+        const look2 = tmpQv.copy(this.camLook).lerp(lookAt, k);
+        cam.lookAt(look2);
+      }
     }
     this.camPrev.copy(this.pos);
     if (this.shake > 0) {
       this.shake -= dt * 1.5;
       cam.position.add(new THREE.Vector3((Math.random() - 0.5), (Math.random() - 0.5), (Math.random() - 0.5)).multiplyScalar(this.shake * 0.35));
     }
-    const fov = 62 + this.speed01 * 10 + (this.boosting ? 5 : 0);
+    const fov = (62 + this.speed01 * 10 + (this.boosting ? 5 : 0)) * (1 - this.aimK) + 50 * this.aimK;
     cam.fov += (fov - cam.fov) * (1 - Math.exp(-dt * 4));
     // boost kick: a quick punch of the lens that settles back
     if (this.kickT > 0) cam.fov += Math.sin((1 - this.kickT / 0.5) * Math.PI) * 9 * dt * 8;

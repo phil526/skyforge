@@ -10,7 +10,8 @@ import { LANDMARKS } from './skyextra';
 import { Workshop } from './workshop';
 import { SuitUp } from './suitup';
 import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
-import { Pilot } from './flight';
+import { Pilot, MAG } from './flight';
+import { CombatHud } from './combathud';
 import { WalkIn, loadKidLibrary } from './walkin';
 import { loadSentryModel } from './sentry';
 import { applyLook, patchScene } from './look';
@@ -681,9 +682,9 @@ const lookLabel = () => 'LOOK: ' + (realLook ? 'REALISTIC' : 'COMIC');
 function setPicture(real: boolean) { realLook = real; document.body.classList.toggle('real', real); store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(skyId, true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
-  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT stop · B barrel roll · hold Y shield · right stick look · R3 camera. To land: stop near the ground and let go of RT. On the ground the stick walks and A runs.';
-  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · hold SHIELD to block bolts · CAM swaps view. To land: STOP near the ground (FLY turns off). On the ground the stick walks and BOOST runs.';
-  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B stop · R barrel roll · hold G shield · IJKL look · C camera. To land: stop near the ground and let go of Space. On the ground WASD walks and Shift runs.';
+  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · hold LT to aim over the shoulder (it stops you in a hover; RT fires while aiming, the left stick strafes, the right stick turns) · keep a drone in the crosshair to lock on, then LB fires missiles at every lock · RB big laser · B barrel roll · hold Y shield · right stick look · R3 camera. To land: let go of RT near the ground. On the ground the stick walks and A runs.';
+  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · AIM on/off (drag the right side to turn, keep a drone in the crosshair to lock on) · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · hold SHIELD to block bolts · CAM swaps view. To land: STOP near the ground (FLY turns off). On the ground the stick walks and BOOST runs.';
+  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F or left mouse fire · hold V or right mouse to aim (A/D strafe, J/L turn, I/K aim up and down; lock on by keeping a drone in the crosshair) · Q homing missiles · E big laser · B stop · R barrel roll · hold G shield · IJKL look · C camera. To land: stop near the ground and let go of Space. On the ground WASD walks and Shift runs.';
 }
 
 // photo mode: everything stands still, the camera flies right round the suit, pick a pose and SNAP
@@ -867,6 +868,7 @@ const mapCv = el('canvas', '', '', hud); mapCv.id = 'map';
 const gauge = el('div', 'panel', '<div class="spd">0<small>KM/H</small></div><div class="lbl">BOOST</div><div id="boostbar"><i></i></div><div class="lbl sh">SHIELD</div><div id="shieldbar"><i></i></div>', hud); gauge.id = 'gauge';
 const hurtEl = el('div', '', '', document.body); hurtEl.id = 'hurt';
 const flightHints = el('div', 'hints', '', hud);
+const chud = new CombatHud(hud);
 const funBar = el('div', '', '', objEl); funBar.id = 'funbar';
 const stuntEl = el('div', '', '<div class="sn"></div><div class="sm"></div><div class="st"></div>', hud); stuntEl.id = 'stunt';
 let stuntT = 0, flightXP = 0, stuntXP = 0;
@@ -986,6 +988,10 @@ const tbRoll = el('button', 'tb', 'ROLL', touchEl); tbRoll.id = 'tb-roll';
 const tbMissile = el('button', 'tb cd', 'MISSILES', touchEl); tbMissile.id = 'tb-missile';
 const tbLaser = el('button', 'tb cd', 'BIG<br>LASER', touchEl); tbLaser.id = 'tb-laser';
 const tbShield = el('button', 'tb', 'SHIELD', touchEl); tbShield.id = 'tb-shield';
+// AIM is a toggle on touch (thumbs are busy): tap to aim over the shoulder, drag the right side to turn, FIRE shoots at the crosshair
+const tbAim = el('button', 'tb', 'AIM', touchEl); tbAim.id = 'tb-aim';
+function setAim(on: boolean) { input.touch.aim = on; tbAim.classList.toggle('on', on); }
+tbAim.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); setAim(!input.touch.aim); });
 let stickId: number | null = null, sx0 = 0, sy0 = 0;
 let lookId: number | null = null, lx0 = 0, ly0 = 0;
 function setFly(on: boolean) { input.touch.thrust = on; tbFly.classList.toggle('on', on); tbFly.innerHTML = on ? 'FLY<br>ON' : 'FLY<br>OFF'; }
@@ -1029,7 +1035,8 @@ function showTouch(on: boolean) {
   const t = on && isTouch && input.lastDevice !== 'pad';
   touchEl.classList.toggle('hide', !t);
   input.touch.active = t;
-  if (!t) { input.touch.lx = input.touch.ly = input.touch.rx = input.touch.ry = 0; input.touch.boost = input.touch.fire = input.touch.brake = input.touch.shield = false; }
+  if (!t) { input.touch.lx = input.touch.ly = input.touch.rx = input.touch.ry = 0; input.touch.boost = input.touch.fire = input.touch.brake = input.touch.shield = false; setAim(false); }
+  chud.show(on);
   gauge.classList.toggle('touchmode', t);
 }
 
@@ -1154,6 +1161,7 @@ function startFlight(id: MissionId, walk = false) {
   { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : realLook ? '#3b4a2c' : '#3e5560'); }
   pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
   pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
+  pilot.chud = chud; chud.clear();
   if (walk) walkin = new WalkIn(flightScene, flightSuit, world!, flightCam, scale);
   mission = new Mission(id, world!, flightScene, pilot);
   const ms = mission;
@@ -1182,6 +1190,7 @@ function startFlight(id: MissionId, walk = false) {
   worldSfx.reset();
   if (world!.env.p.rain) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 3500);
   skipBtn.classList.toggle('hide', !walkin);
+  if (walkin) chud.show(false);
   if (walkin) { hintEl.textContent = walkin.hint; resize(); return; }
   missionIntro(id);
   resize();
@@ -1205,7 +1214,7 @@ function finishWalkIn() {
   const camPos = flightCam.position.clone(), look = w.camTarget.clone();
   w.dispose();
   pilot.spawnStanding(w.suitMid, w.yaw, camPos, look);
-  skipBtn.classList.add('hide');
+  skipBtn.classList.add('hide'); chud.show(true);
   // standing on the apron: touch players tap FLY when they are ready
   setFly(false);
   sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
@@ -1257,9 +1266,9 @@ function enterWorkshop() {
 }
 
 function updateFlightHints() {
-  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + padHint('X', 'x', 'fire') + padHint('LT', '', 'brake') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'shield') + padHint('R3', '', 'camera') + padHint('☰', '', 'pause');
+  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + padHint('X', 'x', 'fire') + padHint('LT', '', 'aim') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'shield') + padHint('R3', '', 'camera') + padHint('☰', '', 'pause');
   else if (isTouch) flightHints.innerHTML = '';
-  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + padHint('F', '', 'fire') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('G', '', 'shield') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
+  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + padHint('F', '', 'fire') + padHint('V', '', 'aim') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('G', '', 'shield') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
 }
 
 // ------------------------------------------------------------------ resize / loop
@@ -1456,6 +1465,14 @@ function step(dt: number) {
       tbMissile.style.setProperty('--k', mk.toFixed(3)); tbMissile.classList.toggle('ready', mk >= 1);
       tbLaser.style.setProperty('--k', lk.toFixed(3)); tbLaser.classList.toggle('ready', lk >= 1);
       drawMap();
+      chud.update(dt, flightCam, { aimK: pilot.aimK, onTarget: !!pilot.aimTarget, ammo: pilot.ammo, mag: MAG, reload: pilot.reloadT > 0 ? pilot.reloadT / pilot.reloadDur : 0,
+        locks: pilot.locks, targets: pilot.targets, missileReady: mk, locked: pilot.locks.filter((l) => l.on).length });
+      if (pilot.aimK > 0.5 && !st.done) {
+        const nl = pilot.locks.filter((l) => l.on).length;
+        if (nl) hintEl.textContent = mk < 1 ? 'LOCKED! Missiles recharging...' : input.lastDevice === 'pad' ? 'LOCKED! Press LB to fire missiles' : input.touch.active ? 'LOCKED! Tap MISSILES' : 'LOCKED! Press Q to fire missiles';
+        else if (pilot.locks.length) hintEl.textContent = 'Locking on...';
+        else if (pilot.targets.some((t) => t.alive && t.kind === 'drone')) hintEl.textContent = 'Keep a drone in the crosshair to lock on';
+      }
       worldSfx.update(dt, pilot, mission, world);
       if (st.done && screen === 'flight') {
         if (resultT < 0) { resultT = 1.6; showFlash(missionId === 'range' ? 'ALL CLEAR!' : missionId === 'rescue' ? 'EVERYONE SAFE!' : missionId === 'deliver' ? 'ALL DELIVERED!' : missionId === 'sentry' ? 'SENTRIES DOWN!' : 'FINISH!', 1.4); }
