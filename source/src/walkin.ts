@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { dequantize } from './gltfq';
-import glbB64 from '../assets/models/q/pilot.glb';
+import glbB64 from '../assets/models/q/ronnie.glb';
+import atlasUrl from '../assets/tex/ronnie.jpg';
 import jointsJson from '../assets/models/pilot_joints.json';
 import { Suit, POSES, Pose, suitLook } from './suit';
 import { World } from './world';
@@ -10,8 +10,12 @@ import { sfx } from './audio';
 import { Particles } from './fx';
 import { gaitAt, GAIT_STRIDE, smooth01 } from './flight';
 
-// ------------------------------------------------------------------ Ronnie, the pilot (Blender model: tools/blender/pilot.py)
-let pieces: { seg: string; node: THREE.Object3D }[] | null = null;
+// ------------------------------------------------------------------ Ronnie, the pilot
+// Version 28: one smooth skinned Blender model (tools/blender/ronnie.py, from the ChatGPT character sheet).
+// The GLB is quantized, so its rest pose is read back through its own skeleton once, then each Kid rebinds the
+// meshes to plain bones at the joints (identity rotations), which the pose code turns exactly as before.
+const BONE_ORDER = Object.keys(jointsJson as Record<string, unknown>);
+let kidParts: { geo: THREE.BufferGeometry; mat: THREE.Material }[] | null = null;
 
 function b64ToBuf(b64: string) {
   const bin = atob(b64);
@@ -21,14 +25,44 @@ function b64ToBuf(b64: string) {
 }
 
 export async function loadKidLibrary() {
-  if (pieces) return;
+  if (kidParts) return;
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
-  dequantize(gltf.scene);
-  pieces = [];
-  for (const child of [...gltf.scene.children]) {
-    const [, seg] = child.name.split('__');
-    if (seg) pieces.push({ seg, node: child });
-  }
+  gltf.scene.updateMatrixWorld(true);
+  kidParts = [];
+  const atlas = await new THREE.TextureLoader().loadAsync(atlasUrl);
+  atlas.flipY = false; atlas.colorSpace = THREE.SRGBColorSpace; atlas.anisotropy = 4;
+  const v = new THREE.Vector3();
+  gltf.scene.traverse((o) => {
+    const sm = o as THREE.SkinnedMesh;
+    if (!sm.isSkinnedMesh) return;
+    sm.skeleton.update();
+    const src = sm.geometry, n = src.attributes.position.count;
+    const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+    const remap = sm.skeleton.bones.map((b) => Math.max(0, BONE_ORDER.indexOf(b.name)));
+    const nA = src.attributes.normal, iA = src.attributes.skinIndex, wA = src.attributes.skinWeight;
+    for (let i = 0; i < n; i++) {
+      v.fromBufferAttribute(src.attributes.position as THREE.BufferAttribute, i);
+      sm.applyBoneTransform(i, v);
+      v.applyMatrix4(sm.matrixWorld);
+      pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z;
+      v.fromBufferAttribute(nA as THREE.BufferAttribute, i).normalize();
+      nor[i * 3] = v.x; nor[i * 3 + 1] = v.y; nor[i * 3 + 2] = v.z;
+      let tot = 0;
+      for (let k = 0; k < 4; k++) { si[i * 4 + k] = remap[iA.getComponent(i, k)]; sw[i * 4 + k] = wA.getComponent(i, k); tot += sw[i * 4 + k]; }
+      for (let k = 0; k < 4; k++) sw[i * 4 + k] /= tot || 1;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    if (src.attributes.uv) { const uv = new Float32Array(n * 2); for (let i = 0; i < n; i++) { uv[i * 2] = src.attributes.uv.getX(i); uv[i * 2 + 1] = src.attributes.uv.getY(i); } g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); }
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+    g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+    if (src.index) g.setIndex(src.index.clone());
+    g.computeBoundingSphere();
+    const mat = sm.material as THREE.MeshStandardMaterial;
+    if (src.attributes.uv) { mat.map = atlas; mat.color.set(0xffffff); mat.needsUpdate = true; }
+    kidParts!.push({ geo: g, mat });
+  });
 }
 
 export const KID_LEG = 0.74;        // Ronnie's legs are 0.74 of the suit's, so his stride is too
@@ -37,7 +71,7 @@ export const KID_WALK = 1.7, KID_RUN = 3.9;
 /** Ronnie on foot: the same joint layout as the suit (smaller), posed with the same walk cycle */
 export class Kid {
   root = new THREE.Group();
-  joints: Record<string, THREE.Group> = {};
+  joints: Record<string, THREE.Object3D> = {};
   private blend: Record<string, THREE.Euler> = {};
   private pose: Pose = POSES.stand;
   private rate = 10;
@@ -45,18 +79,20 @@ export class Kid {
 
   constructor() {
     const J = jointsJson as Record<string, { pos: number[]; parent: string | null }>;
-    for (const name of Object.keys(J)) { const g = new THREE.Group(); g.name = name; this.joints[name] = g; this.blend[name] = new THREE.Euler(); }
+    for (const name of Object.keys(J)) { const g = new THREE.Bone(); g.name = name; this.joints[name] = g; this.blend[name] = new THREE.Euler(); }
     for (const [name, j] of Object.entries(J)) {
       const g = this.joints[name];
       const p = new THREE.Vector3().fromArray(j.pos);
       if (j.parent) { g.position.copy(p.sub(new THREE.Vector3().fromArray(J[j.parent].pos))); this.joints[j.parent].add(g); }
       else { g.position.copy(p); this.root.add(g); }
     }
-    for (const { seg, node } of pieces || []) {
-      const c = node.clone(true);
-      c.position.sub(new THREE.Vector3().fromArray(J[seg].pos));
-      c.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
-      this.joints[seg]?.add(c);
+    this.root.updateMatrixWorld(true);
+    const skel = new THREE.Skeleton(BONE_ORDER.map((n) => this.joints[n] as THREE.Bone));
+    for (const { geo, mat } of kidParts || []) {
+      const m = new THREE.SkinnedMesh(geo, mat);
+      m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+      this.root.add(m);
+      m.bind(skel, new THREE.Matrix4());
     }
   }
 

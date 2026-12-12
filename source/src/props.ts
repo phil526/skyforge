@@ -5,6 +5,7 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 import glbB64 from '../assets/models/q/world_props.glb';
 import landmarksB64 from '../assets/models/q/city_landmarks.glb';
 import detailB64 from '../assets/models/q/city_detail.glb';
+import missionB64 from '../assets/models/q/mission_props.glb';
 
 // World props modelled in Blender (tools/blender/world_props.py): hangar, city towers, bridge,
 // lighthouse, boats, cars, seagull, trees, rocks, wind turbines, cranes, range platform.
@@ -174,7 +175,7 @@ function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
 export async function loadProps() {
   if (props.size) return;
   winT = windowTex(false); glassT = windowTex(true); litWinT = litTex(false); litGlassT = litTex(true);
-  for (const b64 of [glbB64, landmarksB64, detailB64]) {
+  for (const b64 of [glbB64, landmarksB64, detailB64, missionB64]) {
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(b64 as unknown as string), '');
   dequantize(gltf.scene);
   for (const child of [...gltf.scene.children]) {
@@ -237,6 +238,21 @@ export function propBox(o: THREE.Object3D, maxY = Infinity): THREE.Box3 {
     }
   });
   return b;
+}
+
+/** A prop copy with its recolourable 'mp_tint' material swapped for a tinted clone (balloons, shirts). */
+const tintCache = new Map<string, THREE.Material>();
+export function tintedProp(name: string, color: THREE.ColorRepresentation, opts: { cast?: boolean; receive?: boolean } = {}) {
+  const o = prop(name, opts);
+  const key = new THREE.Color(color).getHexString();
+  o.traverse((c) => {
+    const m = c as THREE.Mesh;
+    if (!m.isMesh || (m.material as THREE.Material).name !== 'mp_tint') return;
+    let t = tintCache.get(key);
+    if (!t) { t = (m.material as THREE.Material).clone(); (t as THREE.MeshToonMaterial).color.set(color); tintCache.set(key, t); }
+    m.material = t;
+  });
+  return o;
 }
 
 /** Material by name (for recolouring copies, e.g. car paint). */

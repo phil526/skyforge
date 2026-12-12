@@ -733,34 +733,66 @@ def rope_bridge():
 
 
 # ======================================================================= city life (Version 13)
+def _lathe(name, prof, m, segs=12, sy=1.0, loc=(0, 0, 0)):
+    """Surface of revolution about Z from (r, z) points, squashed front-to-back by sy (Version 28 people)."""
+    verts, faces = [], []
+    n = len(prof)
+    for k in range(segs):
+        a = 2 * PI * k / segs
+        for r, z in prof:
+            verts.append((loc[0] + r * math.cos(a), loc[1] + r * math.sin(a) * sy, loc[2] + z))
+    for k in range(segs):
+        k2 = (k + 1) % segs
+        for i in range(n - 1):
+            faces.append((k * n + i, k2 * n + i, k2 * n + i + 1, k * n + i + 1))
+    top = len(verts)
+    verts.append((loc[0], loc[1], loc[2] + prof[-1][1]))
+    for k in range(segs):
+        faces.append((k * n + n - 1, ((k + 1) % segs) * n + n - 1, top))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(ob)
+    ob.data.materials.append(M(m))
+    for f in me.polygons:
+        f.use_smooth = True
+    return ob
+
+
 def ped_body():
     """A person, 1.75 m, facing -Y (game +Z). Clothes/skin/hair are white: the game tints each person.
-    The legs and the waving right arm are separate props (ped_leg, ped_arm) that swing at the hip/shoulder."""
-    p = [box('pb_torso', (0.42, 0.24, 0.58), (0, 0, 1.13), 'ped_cloth', bevel=0.06, top=(1.0, 0.9), bot=(0.86, 0.9)),
-         box('pb_hips', (0.36, 0.22, 0.14), (0, 0, 0.86), 'ped_pants', bevel=0.04),
-         cyl('pb_neck', 0.06, 0.06, 0.1, (0, 0, 1.46), M('ped_skin'), verts=8),
-         ell('pb_head', (0.12, 0.13, 0.15), (0, -0.01, 1.6), M('ped_skin'), segs=12, rings=8),
-         ell('pb_hair', (0.13, 0.14, 0.1), (0, 0.02, 1.68), M('ped_hair'), segs=12, rings=6, cut_below=-0.2),
-         ell('pb_nose', (0.025, 0.03, 0.03), (0, -0.14, 1.59), M('ped_skin'), segs=6, rings=4),
+    The legs and the waving right arm are separate props (ped_leg, ped_arm) that swing at the hip/shoulder.
+    Version 28: rounded body (shoulders, chest, waist), shaped head with ears, hair and shoes."""
+    p = [_lathe('pb_torso', [(0.17, 0.86), (0.18, 0.95), (0.17, 1.08), (0.2, 1.24), (0.22, 1.36), (0.17, 1.43), (0.07, 1.47)], 'ped_cloth', segs=12, sy=0.62),
+         _lathe('pb_hips', [(0.17, 0.8), (0.185, 0.86), (0.175, 0.93)], 'ped_pants', segs=12, sy=0.66),
+         cyl('pb_neck', 0.055, 0.06, 0.1, (0, 0, 1.48), M('ped_skin'), verts=8),
+         ell('pb_head', (0.105, 0.12, 0.135), (0, -0.01, 1.62), M('ped_skin'), segs=12, rings=8),
+         ell('pb_jaw', (0.085, 0.09, 0.06), (0, -0.03, 1.55), M('ped_skin'), segs=10, rings=5),
+         ell('pb_hair', (0.115, 0.13, 0.1), (0, 0.015, 1.67), M('ped_hair'), segs=12, rings=6, cut_below=-0.25),
+         ell('pb_nose', (0.02, 0.028, 0.03), (0, -0.13, 1.6), M('ped_skin'), segs=6, rings=4),
          # left arm hangs by the side
-         box('pb_arm', (0.12, 0.13, 0.5), (-0.28, 0, 1.12), 'ped_cloth', bevel=0.04, rot=(0, 0.08, 0)),
-         ell('pb_hand', (0.06, 0.06, 0.07), (-0.3, 0, 0.83), M('ped_skin'), segs=8, rings=5)]
+         cyl('pb_uarm', 0.055, 0.048, 0.32, (-0.25, 0, 1.24), M('ped_cloth'), verts=8, rot=(0, 0.1, 0)),
+         cyl('pb_farm', 0.045, 0.04, 0.28, (-0.275, -0.01, 0.95), M('ped_skin'), verts=8, rot=(0, 0.06, 0)),
+         ell('pb_hand', (0.042, 0.03, 0.06), (-0.285, -0.01, 0.78), M('ped_skin'), segs=8, rings=5)]
     for s in (-1, 1):
-        p.append(ell(f'pb_eye{s}', (0.018, 0.012, 0.022), (s * 0.045, -0.125, 1.62), M('black'), segs=6, rings=4))
+        p.append(ell(f'pb_eye{s}', (0.016, 0.01, 0.02), (s * 0.04, -0.118, 1.635), M('black'), segs=6, rings=4))
+        p.append(ell(f'pb_ear{s}', (0.018, 0.026, 0.036), (s * 0.103, 0.0, 1.62), M('ped_skin'), segs=6, rings=4))
     return finish('ped_body', p)
 
 
 def ped_leg():
     """One leg, origin at the hip, hanging down to the ground (0.88 m)."""
-    p = [box('pl_leg', (0.15, 0.17, 0.78), (0, 0, -0.39), 'ped_pants', bevel=0.04),
-         box('pl_shoe', (0.15, 0.27, 0.1), (0, -0.05, -0.83), 'ped_shoe', bevel=0.04)]
+    p = [_lathe('pl_leg', [(0.06, -0.8), (0.058, -0.6), (0.068, -0.42), (0.072, -0.4), (0.085, -0.15), (0.09, -0.02), (0.07, 0.03)], 'ped_pants', segs=8),
+         ell('pl_shoe', (0.065, 0.135, 0.055), (0, -0.045, -0.83), M('ped_shoe'), segs=10, rings=6, cut_below=-0.45)]
     return finish('ped_leg', p)
 
 
 def ped_arm():
     """Right arm, origin at the shoulder, hanging down; the game swings it or waves it."""
-    p = [box('pa_arm', (0.12, 0.13, 0.5), (0, 0, -0.25), 'ped_cloth', bevel=0.04),
-         ell('pa_hand', (0.06, 0.06, 0.07), (0, 0, -0.55), M('ped_skin'), segs=8, rings=5)]
+    p = [cyl('pa_uarm', 0.055, 0.048, 0.32, (0, 0, -0.14), M('ped_cloth'), verts=8),
+         cyl('pa_farm', 0.045, 0.04, 0.28, (0, -0.005, -0.43), M('ped_skin'), verts=8),
+         ell('pa_hand', (0.042, 0.03, 0.06), (0, -0.01, -0.6), M('ped_skin'), segs=8, rings=5)]
     return finish('ped_arm', p)
 
 

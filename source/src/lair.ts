@@ -12,6 +12,7 @@ import { GAIT_STRIDE, smooth01 } from './flight';
 import { holoGridMaterial, holoSkin } from './holo';
 import { sentryModel } from './sentry';
 import { LairLife } from './lairlife';
+import { prop } from './props';
 
 // Version 26: the Rocket Tower lair. Come in through the LAIR door on the tower's pad and you are inside a
 // walkable hideout as Ronnie (the suit waits in its bay): the Atrium with the holo mission table, the Machine
@@ -287,13 +288,11 @@ export class Lair {
     this.holo = new THREE.Group(); this.holo.position.set(0, 1.05, 0); s.add(this.holo);
     {
       const sk = holoSkin(); this.skins.push(sk);
-      const isl = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.35, 0.12, 24), sk); this.holo.add(isl);
-      let seed = 3; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-      for (let i = 0; i < 22; i++) {
-        const h = 0.1 + rnd() * 0.45, a = rnd() * Math.PI * 2, r = 0.15 + rnd() * 0.85;
-        const b = new THREE.Mesh(new THREE.BoxGeometry(0.1, h, 0.1), sk); b.position.set(Math.cos(a) * r, 0.06 + h / 2, Math.sin(a) * r); this.holo.add(b);
-      }
-      const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 1.1, 8), holoSkin(new THREE.Color(2.2, 0.9, 0.3))); tower.position.y = 0.6; this.holo.add(tower);
+      // Version 28: the islands, city and Rocket Tower are Blender models (mission_props.py) in the hologram shader
+      const skinAll = (o: THREE.Object3D, m: THREE.Material) => { o.traverse((c) => { const mm = c as THREE.Mesh; if (mm.isMesh) { mm.material = m; mm.castShadow = mm.receiveShadow = false; } }); return o; };
+      this.holo.add(skinAll(prop('holo_islands'), sk));
+      const tower = new THREE.Mesh(new THREE.BufferGeometry(), holoSkin(new THREE.Color(2.2, 0.9, 0.3)));
+      const tw = skinAll(prop('holo_tower'), tower.material as THREE.Material); tw.position.set(0.45, 0.1, 0.25); this.holo.add(tw);
       this.skins.push(tower.material as THREE.ShaderMaterial);
       const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.35, 1.6, 32, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.1, 0.5, 0.7), transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
       beam.position.y = 0.75; this.holo.add(beam);
@@ -422,7 +421,10 @@ export class Lair {
       const g = this.medalBoxes[i]; if (!g) return;
       g.clear();
       const col = md.medal === 'gold' ? '#ffcc33' : md.medal === 'silver' ? '#d8dde6' : md.medal === 'bronze' ? '#d98a4a' : '#3a4152';
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.04, 24).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: col, metalness: md.medal ? 0.8 : 0.1, roughness: 0.3, emissive: col, emissiveIntensity: md.medal ? 0.25 : 0 }));
+      // Version 28: Blender medal (disc, star, ribbon), metal tinted per medal
+      const disc = prop('m_medal', { cast: false });
+      const metal = new THREE.MeshStandardMaterial({ color: col, metalness: md.medal ? 0.8 : 0.1, roughness: 0.3, emissive: col, emissiveIntensity: md.medal ? 0.25 : 0 });
+      disc.traverse((c) => { const mm = c as THREE.Mesh; if (mm.isMesh && (mm.material as THREE.Material).name === 'medal') mm.material = metal; });
       disc.userData.spin = true; g.add(disc);
       const lb = new THREE.Sprite(new THREE.SpriteMaterial({ map: label(md.name.toUpperCase(), 512, 96), depthWrite: false })); lb.scale.set(0.9, 0.17, 1); lb.position.y = 0.48; g.add(lb);
     });
