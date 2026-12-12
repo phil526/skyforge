@@ -18,7 +18,8 @@ import { applyLook, patchScene } from './look';
 import { Grass } from './grass';
 import { Jungle } from './jungle';
 import { cityDist, inCityArea, CITY_Y } from './city';
-import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
+import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE, missionInfo, train, ARENA } from './missions';
+import { Lair, LairAct } from './lair';
 import { Fun } from './fun';
 import { profile, saveProfile, levelOf, addXP, unlocksAt, TRAILS, trailLocked, CHALLENGES, LEVELS } from './profile';
 import { SLOTS, PRESETS, Loadout, SlotId, computeStats, flightParams, optionOf, PAINTS, Paint, Stats, StatKey } from './parts';
@@ -77,7 +78,7 @@ const fmt = (t: number) => { const m = Math.floor(t / 60), s = t - m * 60; retur
 const padHint = (k: string, cls: string, text: string) => `<span class="k ${cls}">${k}</span>${text}`;
 
 // ------------------------------------------------------------------ app state
-type Screen = 'title' | 'workshop' | 'missions' | 'postcards' | 'board' | 'suitup' | 'flight' | 'pause' | 'photo' | 'results';
+type Screen = 'title' | 'workshop' | 'missions' | 'postcards' | 'board' | 'suitup' | 'flight' | 'pause' | 'photo' | 'results' | 'lair';
 let screen: Screen = 'title';
 let ws: Workshop;
 let world: World | null = null;
@@ -128,7 +129,7 @@ function doorStep(dt: number) {
     }
   }
   // leave the flight after this frame has finished (the rest of the frame still uses the suit)
-  if (doorT >= 0) { doorT -= dt; if (doorT < 0) { doorT = -2; setTimeout(() => { doorT = -1; if (screen === 'flight') endFlight(); }, 0); } }
+  if (doorT >= 0) { doorT -= dt; if (doorT < 0) { doorT = -2; setTimeout(() => { doorT = -1; if (screen === 'flight') { if (launchFrom === 'tower') enterLair(); else endFlight(); } }, 0); } }
 }
 let realLook = store.get<string>('look', 'real') !== 'comic';
 let grass: Grass | null = null;
@@ -454,7 +455,7 @@ function cyclePreset(d: number) {
   applyPreset(PRESETS[(i + d + PRESETS.length) % PRESETS.length].id);
 }
 
-launchBtn.onclick = () => { sfx.click(); openMissions(); };
+launchBtn.onclick = () => { sfx.click(); if (lairLab) closeLab(); else openMissions(); };
 function toggleShowOff() {
   const on = !ws.showing;
   ws.setShowOff(on);
@@ -557,7 +558,7 @@ function openMissions() {
   pcBtn.onclick = () => { sfx.click(); openPostcards(); };
   const chBtn = el('button', 'btn', `🏅 CHALLENGES ${profile.ch.length}/${CHALLENGES.length}`, row);
   chBtn.onclick = () => { sfx.click(); openBoard(); };
-  const back = el('button', 'btn', 'BACK TO WORKSHOP', row);
+  const back = el('button', 'btn', lairBack ? 'BACK TO THE LAIR' : 'BACK TO WORKSHOP', row);
   back.onclick = () => closeMissions();
   items.push(pcBtn, chBtn, back);
   if (ARCADE) { const ab = el('button', 'btn', '🏠 BACK TO ARCADE', row); ab.onclick = () => { sfx.click(); goToArcade(); }; items.push(ab); }
@@ -587,7 +588,7 @@ function openPostcards() {
   pcMenu.onBack = closePostcards;
   screen = 'postcards';
 }
-function closePostcards() { sfx.click(); pcEl.classList.add('hide'); openMissions(); }
+function closePostcards() { sfx.click(); pcEl.classList.add('hide'); if (lairBack && lairOpened === 'postcards') { backToLairFromMenu(); return; } openMissions(); }
 
 // the challenge board: pilot level, stars, challenge stickers, mission medals and the photo album
 const boardEl = el('div', 'overlay hide', '', ui);
@@ -629,7 +630,7 @@ function openBoard() {
   boardMenu.onBack = closeBoard;
   screen = 'board';
 }
-function closeBoard() { sfx.click(); boardEl.classList.add('hide'); openMissions(); }
+function closeBoard() { sfx.click(); boardEl.classList.add('hide'); if (lairBack && lairOpened === 'board') { backToLairFromMenu(); return; } openMissions(); }
 function downloadPhoto(src: string, n: number) {
   try { const a = document.createElement('a'); a.href = src; a.download = `rocket-ronnie-photo-${n}.jpg`; document.body.appendChild(a); a.click(); a.remove(); } catch { /* not allowed here */ }
 }
@@ -672,7 +673,7 @@ function toast(t: string, l: string, sub: string) {
   pcToast.classList.add('on'); pcToastT = 2.6;
 }
 
-function closeMissions() { sfx.click(); missionsEl.classList.add('hide'); screen = 'workshop'; sfx.music('workshop', { fade: 1.5 }); }
+function closeMissions() { sfx.click(); missionsEl.classList.add('hide'); if (lairBack) { backToLairFromMenu(); return; } screen = 'workshop'; sfx.music('workshop', { fade: 1.5 }); }
 
 // pause
 const pauseEl = el('div', 'overlay hide', '', ui);
@@ -699,7 +700,7 @@ function openPauseAgain() {
     ['📷 PHOTO MODE', () => openPhoto()],
     ['RESTART MISSION', () => { closePause(); startFlight(missionId); }],
     ['CHANGE MISSION', () => { closePause(); endFlight(); openMissions(); }],
-    ['BACK TO WORKSHOP', () => { closePause(); endFlight(); }],
+    missionId === 'train' ? ['BACK TO THE LAIR', () => { closePause(); enterLair(); }] : ['BACK TO WORKSHOP', () => { closePause(); endFlight(); }],
     [fxLabel(), () => { post.enabled = !post.enabled; store.set('fx', post.enabled); items[5].textContent = fxLabel(); }],
     [musicLabel(), () => { sfx.setMusicOn(!sfx.musicOn); store.set('music', sfx.musicOn); items[6].textContent = musicLabel(); }],
     [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[7].textContent = voiceLabel(); }],
@@ -856,12 +857,13 @@ const resultsMenu = new Menu(resultsSheet);
 function openResults() {
   screen = 'results';
   sfx.stopEngine(); sfx.ambienceOff();
-  const m = MISSIONS.find((x) => x.id === missionId)!;
+  const m = missionInfo(missionId);
   const t = mission!.time;
   const md = medalFor(missionId, t);
-  const prev = best[missionId];
+  const bestKey = missionId === 'train' ? 'train' + train.level : missionId;
+  const prev = best[bestKey];
   const newBest = !prev || t < prev;
-  if (newBest) { best = { ...best, [missionId]: t }; store.set('best', best); }
+  if (newBest) { best = { ...best, [bestKey]: t }; store.set('best', best); }
   const medalTxt = md ? md.toUpperCase() : 'DONE!';
   sfx.music(null, { fade: 0.6 }); sfx.musicLevel(1);
   sfx.fanfare();
@@ -884,13 +886,17 @@ function openResults() {
   const row = el('div', 'row', '', resultsSheet);
   const idx = MISSIONS.findIndex((x) => x.id === missionId);
   const nextM = MISSIONS[(idx + 1) % MISSIONS.length];
-  const items = [
+  const items = (missionId === 'train' ? [
+    ['TRY AGAIN', () => startFlight('train')],
+    ...(train.level < 10 ? [['NEXT: LEVEL ' + (train.level + 1), () => { setTrainLevel(train.level + 1); startFlight('train'); }]] : []),
+    ['BACK TO THE LAIR', () => enterLair()],
+  ] : [
     ['FLY AGAIN', () => startFlight(missionId)],
     ['NEXT: ' + nextM.name.toUpperCase(), () => startFlight(nextM.id)],
     ['BACK TO WORKSHOP', () => endFlight()],
-  ].map(([tx, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), tx as string, row); b.onclick = () => { sfx.click(); resultsEl.classList.add('hide'); (f as () => void)(); }; return b; });
+  ]).map(([tx, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), tx as string, row); b.onclick = () => { sfx.click(); resultsEl.classList.add('hide'); (f as () => void)(); }; return b; });
   resultsMenu.set(items, 1, 0);
-  resultsMenu.onBack = () => { resultsEl.classList.add('hide'); endFlight(); };
+  resultsMenu.onBack = () => { resultsEl.classList.add('hide'); if (missionId === 'train') enterLair(); else endFlight(); };
   resultsEl.classList.remove('hide');
 }
 
@@ -962,7 +968,13 @@ function drawMap() {
   const m2p = MAP_RES / (WORLD_HALF * 2);
   // world -> canvas: (wx - px) * k, (wz - pz) * k; base image pixel = (w + HALF) * m2p
   g.imageSmoothingEnabled = true;
-  g.drawImage(mapBase, (-WORLD_HALF - px) * k, (-WORLD_HALF - pz) * k, WORLD_HALF * 2 * k, (MAP_Z1 + WORLD_HALF) * k);
+  if (mission?.id === 'train') {
+    // the Holo Deck: a dark hologram square instead of the islands
+    g.fillStyle = '#04121e'; g.fillRect(-W, -W, W * 2, W * 2);
+    g.strokeStyle = 'rgba(80,230,255,0.5)'; g.lineWidth = 1;
+    const ax = (ARENA.c.x - ARENA.hx - px) * k, az = (ARENA.c.z - ARENA.hz - pz) * k, aw = ARENA.hx * 2 * k;
+    for (let i = 0; i <= 8; i++) { g.beginPath(); g.moveTo(ax + aw * i / 8, az); g.lineTo(ax + aw * i / 8, az + aw); g.moveTo(ax, az + aw * i / 8); g.lineTo(ax + aw, az + aw * i / 8); g.stroke(); }
+  } else g.drawImage(mapBase, (-WORLD_HALF - px) * k, (-WORLD_HALF - pz) * k, WORLD_HALF * 2 * k, (MAP_Z1 + WORLD_HALF) * k);
   void m2p;
   // the city's landmarks (upright emoji)
   g.font = `${Math.round(13 * dpr)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -1146,8 +1158,190 @@ const tmpC = new THREE.Vector3();
 const ZERO3 = new THREE.Vector3();
 
 // ------------------------------------------------------------------ flow
+
+/** the parts menu on the pad / keys (the workshop, and the suit lab in the lair) */
+function partsAction(a: Action) {
+  const painting = TABS[tabIdx].id === 'paint';
+  if (painting && a === 'down' && painterRow < painterRows() - 1) { sfx.click(); painterRow++; renderPainter(); return true; }
+  if (painting && a === 'up' && painterRow >= 0) { sfx.click(); painterRow--; renderPainter(); return true; }
+  if (painting && painterAct(a)) return true;
+  if (a === 'up') { sfx.click(); selectTab(tabIdx - 1); }
+  else if (a === 'down') { sfx.click(); selectTab(tabIdx + 1); }
+  else if (a === 'left') cycleOption(-1);
+  else if (a === 'right') cycleOption(1);
+  else if (a === 'lb') cyclePreset(-1);
+  else if (a === 'rb') cyclePreset(1);
+  else return false;
+  return true;
+}
+
+// ------------------------------------------------------------------ Version 26: the Rocket Tower lair
+// Through the LAIR door on the tower's pad: walk round the lair as Ronnie. The suit lab changes the suit right
+// there, the holo table opens the missions, the Holo Deck trains at any level, the suit bay flies you out onto
+// the tower's pad, and the lift goes down to the hangar workshop.
+let lair: Lair | null = null;
+let lairBack = false;
+let lairOpened = '';
+let lairLab = false;
+let lairSig = '';
+train.level = store.get<number>('trainLevel', 1);
+function setTrainLevel(n: number) { train.level = Math.max(1, Math.min(10, n)); store.set('trainLevel', train.level); if (lair) lair.level = train.level; }
+const lairUI = el('div', 'hide', '<div class="room"></div><div class="lhint"></div><div class="use"><span class="k">A</span><span class="ul"></span></div>', ui); lairUI.id = 'lairui';
+const lairRoom = lairUI.querySelector('.room') as HTMLElement, lairHint = lairUI.querySelector('.lhint') as HTMLElement;
+const lairUse = lairUI.querySelector('.use') as HTMLElement;
+const tbUse = el('button', 'tb', 'USE', touchEl); tbUse.id = 'tb-use';
+tbUse.addEventListener('pointerdown', (e) => { e.preventDefault(); tbUse.classList.add('held'); setTimeout(() => tbUse.classList.remove('held'), 150); lairQ.push('ok'); });
+const lairQ: Action[] = [];
+// the Holo Deck level picker
+const pickEl = el('div', 'hide', '', ui); pickEl.id = 'pick';
+const pickL = el('button', 'btn', '◀', pickEl), pickLv = el('div', 'lv', '', pickEl), pickR = el('button', 'btn', '▶', pickEl);
+const pickGo = el('button', 'btn red', 'START', pickEl), pickBack = el('button', 'btn', 'BACK', pickEl);
+const LV_NAMES = ['EASY', 'EASY', 'EASY', 'EASY', 'MEDIUM', 'MEDIUM', 'MEDIUM', 'HARD', 'HARD', 'MAX'];
+function drawPick() { pickLv.innerHTML = `LEVEL ${train.level}<small>${LV_NAMES[train.level - 1]}</small>`; }
+pickL.onclick = () => { sfx.click(); setTrainLevel(train.level - 1); drawPick(); };
+pickR.onclick = () => { sfx.click(); setTrainLevel(train.level + 1); drawPick(); };
+pickGo.onclick = () => startTraining();
+pickBack.onclick = () => closePick();
+function closePick() { sfx.click(); pickEl.classList.add('hide'); lair?.resume(); }
+function startTraining() {
+  sfx.click(); pickEl.classList.add('hide');
+  sfx.whoosh(); sfx.chime([523, 784, 1047], 0.08, 0.14);
+  whiteout.style.transition = 'none'; whiteout.style.opacity = '1';
+  startFlight('train');
+  requestAnimationFrame(() => requestAnimationFrame(() => { whiteout.style.transition = 'opacity .8s ease-out'; whiteout.style.opacity = '0'; }));
+}
+function lairSuitSig() { return JSON.stringify([loadout, scale, markPaints[markKey()], customPaints[markKey()], looks[markKey()]]); }
+function lairDressSuit() {
+  if (!lair) return;
+  const s = new Suit();
+  s.setLoadout(loadout);
+  dressLook(s);
+  s.soot = 0;
+  lair.setSuit(s);
+  lairSig = lairSuitSig();
+}
+function enterLair() {
+  const first = !lair;
+  disposeFlight();
+  resultsEl.classList.add('hide'); pauseEl.classList.add('hide');
+  hud.classList.add('hide');
+  if (!lair) {
+    lair = new Lair(scale);
+    lair.onAct = lairAct;
+    lair.onToast = (t, l, sub) => toast(t, l, sub);
+    lair.cam.aspect = innerWidth / innerHeight; lair.cam.updateProjectionMatrix();
+  }
+  lair.level = train.level;
+  lair.setNight(skyId === 'night');
+  lair.setTrophies(MISSIONS.filter((m) => m.medals).map((m) => ({ name: m.name, medal: best[m.id] ? medalFor(m.id, best[m.id]) : null })),
+    LANDMARKS.map((L) => (postcards[L.id] ? (typeof postcards[L.id] === 'string' ? postcards[L.id] : 'yes') : null)));
+  lairDressSuit();
+  lair.arrive(scale);
+  flash.classList.remove('on'); flashT = 0;
+  launchFrom = 'tower';
+  screen = 'lair';
+  lairUI.classList.remove('hide');
+  touchEl.classList.add('lair'); showTouch(true); chud.show(false);
+  setSuitEnv('#d9e2ee', '#fff0d6', '#3a3c43');
+  sfx.stopEngine(); sfx.ambienceOff(); sfx.ambience('hum', 0.35, 0.3); sfx.voiceRoom(0.2);
+  sfx.music('workshop', { fade: 1.5 }); sfx.musicLevel(0.8);
+  if (first) setTimeout(() => { if (screen === 'lair') toast('🏢 THE ROCKET TOWER', 'Your secret lair!', 'Walk to the glowing rings and press A'); }, 600);
+}
+function leaveLairUI() {
+  lairUI.classList.add('hide'); pickEl.classList.add('hide'); touchEl.classList.remove('lair');
+  if (lairLab) { lairLab = false; wsUI.classList.remove('lab'); wsUI.classList.add('hide'); launchBtn.innerHTML = 'LAUNCH<small>Pick a mission</small>'; }
+}
+function backToLairFromMenu() {
+  lairBack = false; lairOpened = '';
+  screen = 'lair'; lairUI.classList.remove('hide'); showTouch(true); chud.show(false);
+  sfx.music('workshop', { fade: 1.2 });
+  lair?.resume();
+}
+function openLab() {
+  lairLab = true;
+  wsUI.classList.remove('hide'); wsUI.classList.add('lab');
+  launchBtn.innerHTML = 'DONE ✓<small>Back to the lair</small>';
+  lairUI.classList.add('hide'); showTouch(false);
+  renderTabs(); renderOpts(); renderStats();
+  bubble.style.opacity = '0';
+}
+function closeLab() {
+  lairLab = false;
+  wsUI.classList.remove('lab'); wsUI.classList.add('hide');
+  launchBtn.innerHTML = 'LAUNCH<small>Pick a mission</small>';
+  lairUI.classList.remove('hide'); showTouch(true); chud.show(false);
+  saveLoadout();
+  lair?.resume();
+}
+function lairAct(a: LairAct) {
+  if (!lair) return;
+  if (a === 'fly') {
+    // out of the bay, along the corridor and onto the tower's landing pad
+    whiteout.style.transition = 'none'; whiteout.style.opacity = '1';
+    launchFrom = 'tower';
+    startFlight('free');
+    requestAnimationFrame(() => requestAnimationFrame(() => { whiteout.style.transition = 'opacity .8s ease-out'; whiteout.style.opacity = '0'; }));
+  } else if (a === 'lab') openLab();
+  else if (a === 'train') { pickEl.classList.remove('hide'); drawPick(); lairUI.classList.add('hide'); showTouch(false); }
+  else if (a === 'missions' || a === 'postcards' || a === 'board') {
+    lairBack = true; lairOpened = a; lairUI.classList.add('hide'); showTouch(false);
+    if (a === 'missions') openMissions(); else if (a === 'postcards') openPostcards(); else openBoard();
+  } else if (a === 'lift') {
+    sfx.door(); leaveLairUI(); launchFrom = 'hangar';
+    whiteout.style.transition = 'none'; whiteout.style.opacity = '1';
+    endFlight();
+    requestAnimationFrame(() => requestAnimationFrame(() => { whiteout.style.transition = 'opacity .8s ease-out'; whiteout.style.opacity = '0'; }));
+  } else if (a === 'sleep') {
+    const toNight = skyId !== 'night';
+    whiteout.style.background = '#000'; whiteout.style.transition = 'opacity .7s'; whiteout.style.opacity = '1';
+    sfx.musicLevel(0.2);
+    setTimeout(() => {
+      skyId = toNight ? 'night' : 'day'; store.set('sky', skyId); ws.setSky(PRESET[skyId]);
+      lair?.setNight(toNight);
+      whiteout.style.transition = 'opacity 1s'; whiteout.style.opacity = '0';
+      setTimeout(() => { whiteout.style.background = ''; }, 1100);
+      sfx.musicLevel(0.8);
+      toast(toNight ? '🌙 GOOD NIGHT!' : '☀️ GOOD MORNING!', toNight ? 'Night flying next time' : 'A sunny day for flying', 'Have another nap to change it back');
+      lair?.resume();
+    }, 900);
+  }
+}
+function lairStep(dt: number, acts: Action[]) {
+  const L = lair!;
+  acts = acts.concat(lairQ.splice(0));
+  if (lairLab) {
+    for (const a of acts) {
+      if (partsAction(a)) continue;
+      if (a === 'ok' || a === 'start' || a === 'back') { sfx.click(); closeLab(); break; }
+    }
+    if (lairSuitSig() !== lairSig) { lairDressSuit(); sfx.whirr(0.3); }
+  } else if (L.mode === 'pick') {
+    for (const a of acts) {
+      if (a === 'left' || a === 'lb') { sfx.click(); setTrainLevel(train.level - 1); drawPick(); }
+      else if (a === 'right' || a === 'rb') { sfx.click(); setTrainLevel(train.level + 1); drawPick(); }
+      else if (a === 'ok' || a === 'start') { startTraining(); return; }
+      else if (a === 'back') { closePick(); lairUI.classList.remove('hide'); showTouch(true); chud.show(false); }
+    }
+  }
+  if (L.mode === 'walk' && pickEl.classList.contains('hide')) { lairUI.classList.remove('hide'); }
+  L.update(dt, lairLab || L.mode === 'pick' ? [] : acts);
+  if (screen !== 'lair') return;
+  lairRoom.textContent = L.roomName.toUpperCase();
+  lairHint.textContent = L.mode === 'walk' && L.near ? '' : L.hint;
+  const near = L.mode === 'walk' ? L.near : null;
+  lairUse.classList.toggle('on', !!near);
+  if (near) {
+    const k = lairUse.children[0] as HTMLElement;
+    if (input.lastDevice === 'keys') { k.textContent = 'E'; k.className = 'k key'; } else if (input.touch.active) { k.textContent = 'USE'; k.className = 'k'; } else { k.textContent = 'A'; k.className = 'k'; }
+    (lairUse.children[1] as HTMLElement).textContent = near.label;
+  }
+  wsFx.dof = 0;
+  draw(L.scene, L.cam);
+}
+
 function startSuitUp(id: MissionId) {
   missionId = id;
+  lairBack = false;
   if (introMode !== 'show') {
     ws.setShowOff(false); missionsEl.classList.add('hide'); wsUI.classList.add('hide'); bubble.style.opacity = '0';
     startFlight(id, introMode === 'walk');
@@ -1205,6 +1399,7 @@ function ensureWorld() {
 }
 
 function startFlight(id: MissionId, walk = false) {
+  leaveLairUI();
   ensureWorld();
   disposeFlight();
   missionId = id;
@@ -1226,6 +1421,12 @@ function startFlight(id: MissionId, walk = false) {
     // out of the lair door onto the tower's landing pad, looking out over the city
     walk = false;
     const at = L.pad.clone().add(new THREE.Vector3(0, 1.05 * scale + 0.1, 0));
+    pilot.spawnStanding(at, 0, at.clone().add(new THREE.Vector3(0, 3 * scale, -7)), at.clone().add(new THREE.Vector3(0, 0, 10)), 0);
+  }
+  if (id === 'train') {
+    // inside the Holo Deck, high above the islands
+    walk = false;
+    const at = ARENA.c.clone().add(new THREE.Vector3(0, 1.05 * scale + 0.1, -30));
     pilot.spawnStanding(at, 0, at.clone().add(new THREE.Vector3(0, 3 * scale, -7)), at.clone().add(new THREE.Vector3(0, 0, 10)), 0);
   }
   doorT = -1; for (const d of doors) d.armed = false;
@@ -1254,7 +1455,7 @@ function startFlight(id: MissionId, walk = false) {
   updateFlightHints();
   if (!walkin) sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
   sfx.ambience('hum', 0);
-  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id === 'sentry' ? 'range' : id === 'valley' ? 'race' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
+  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id === 'sentry' || id === 'train' ? 'range' : id === 'valley' ? 'race' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
   worldSfx.reset();
   if (world!.env.p.rain) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 3500);
   skipBtn.classList.toggle('hide', !walkin);
@@ -1267,8 +1468,9 @@ function startFlight(id: MissionId, walk = false) {
 /** the first lines of a mission: the name card and how to take off */
 function missionIntro(id: MissionId) {
   if (!mission) return;
-  const m = MISSIONS.find((x) => x.id === id)!;
+  const m = missionInfo(id);
   const flyKey = input.lastDevice === 'pad' ? 'Hold A to fly!' : input.lastDevice === 'keys' ? 'Hold SPACE to fly!' : '';
+  if (id === 'train') { mission.say('Get ready! Holo drones incoming!', 2.5); showFlash('HOLO DECK · LEVEL ' + train.level, 1.4); return; }
   const goal = id === 'race' ? 'Fly through the rings!' : id === 'valley' ? 'Fly north to the Jungle Valley!' : id === 'rescue' ? 'Find the red beacons!' : id === 'range' ? 'Pop all the targets!' : id === 'deliver' ? 'Load up at the blue pad in the plaza!' : id === 'sentry' ? 'Find the red sentries! Hold SHIELD to block!' : 'Explore the islands!';
   const voice = id === 'deliver' || id === 'sentry' || id === 'valley' ? undefined : 'r_' + id;
   if (flyKey) mission.say(flyKey, 3.5, voice); else mission.say(goal, 3, voice);
@@ -1346,6 +1548,7 @@ function resize() {
   post.setSize(w, h, renderer.getPixelRatio());
   if (ws) { ws.resize(w, h); ws.screenShift = w / h > 1.3 ? 0.07 : 0; }
   flightCam.aspect = w / h; flightCam.updateProjectionMatrix();
+  if (lair) { lair.cam.aspect = w / h; lair.cam.updateProjectionMatrix(); }
 }
 addEventListener('resize', resize);
 // on a TV the menus and HUD are laid out as if the screen were 1280 wide, then scaled up so they read from the sofa
@@ -1363,7 +1566,7 @@ const maxPR = Math.min(devicePixelRatio, isXbox ? 1 : quality === 'high' ? 1.5 :
 const minPR = isXbox ? 0.6 : 0.75;
 let prNow = maxPR, perfAcc = 0, perfN = 0, perfLow = 0;
 function autoRes(raw: number) {
-  if (TEST || document.hidden || raw > 0.25 || (screen !== 'flight' && screen !== 'workshop')) { perfAcc = 0; perfN = 0; return; }
+  if (TEST || document.hidden || raw > 0.25 || (screen !== 'flight' && screen !== 'workshop' && screen !== 'lair')) { perfAcc = 0; perfN = 0; return; }
   perfAcc += raw; perfN++;
   if (perfAcc < 3) return;
   const avg = perfAcc / perfN; perfAcc = 0; perfN = 0;
@@ -1407,17 +1610,8 @@ function step(dt: number) {
   if (screen === 'workshop' || screen === 'missions' || screen === 'postcards' || screen === 'board' || screen === 'suitup') {
     if (screen === 'workshop') {
       for (const a of acts) {
-        const painting = TABS[tabIdx].id === 'paint';
-        if (painting && a === 'down' && painterRow < painterRows() - 1) { sfx.click(); painterRow++; renderPainter(); continue; }
-        if (painting && a === 'up' && painterRow >= 0) { sfx.click(); painterRow--; renderPainter(); continue; }
-        if (painting && painterAct(a)) continue;
-        if (a === 'up') { sfx.click(); selectTab(tabIdx - 1); }
-        else if (a === 'down') { sfx.click(); selectTab(tabIdx + 1); }
-        else if (a === 'left') cycleOption(-1);
-        else if (a === 'right') cycleOption(1);
-        else if (a === 'lb') cyclePreset(-1);
-        else if (a === 'rb') cyclePreset(1);
-        else if (a === 'ok' || a === 'start') { sfx.click(); openMissions(); break; }
+        if (partsAction(a)) continue;
+        if (a === 'ok' || a === 'start') { sfx.click(); openMissions(); break; }
         else if (a === 'cam') toggleShowOff();
         else if (a === 'back') { sfx.click(); ws.resetView(); }
       }
@@ -1444,6 +1638,7 @@ function step(dt: number) {
         else pcMenu.handle(a);
       }
     }
+    if (lairBack && lair && screen !== 'workshop' && screen !== 'suitup') { lair.update(dt, []); wsFx.dof = 0; draw(lair.scene, lair.cam); return; }
     ws.update(dt);
     ws.bakeBlueprint(renderer, dt);
     if (screen === 'workshop') showBtn.classList.toggle('on', ws.showing);
@@ -1451,6 +1646,7 @@ function step(dt: number) {
     draw(ws.scene, ws.camera);
     return;
   }
+  if (screen === 'lair' && lair) { lairStep(dt, acts); return; }
   if (screen === 'photo') { photoStep(dt, acts); return; }
   if (screen === 'pause') {
     for (const a of acts) { if (a === 'start') { closePause(); break; } pauseMenu.handle(a); }
@@ -1618,7 +1814,7 @@ async function boot() {
   if (TEST) {
     (window as any).__sf = {
       get screen() { return screen; }, get pilot() { return pilot; }, get mission() { return mission; }, get loadout() { return loadout; },
-      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, get jungle() { return jungle; }, profile, photo,
+      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, get lair() { return lair; }, enterLair, startTraining, setTrainLevel, lairAct, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, get jungle() { return jungle; }, profile, photo,
       renderer, post, get world() { return world; }, get fx() { return fx; }, sfx, Raycaster: THREE.Raycaster,
       /** jump the suit-up show to time t (game paused afterwards until unfreeze) */
       cineTo(t: number) {

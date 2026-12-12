@@ -222,6 +222,24 @@ body.real #pausebtn { background: rgba(8,12,16,.45); color: #fff; border: 1px so
 .tb.held { transform: translate(2px,2px); box-shadow: 1px 1px 0 var(--ink); }
 #tb-boost { width: 92px; height: 92px; right: calc(22px + var(--safe-r)); bottom: calc(24px + var(--safe-b)); background: var(--cyan); font-size: 24px; }
 #tb-fly { width: 70px; height: 70px; right: calc(124px + var(--safe-r)); bottom: calc(18px + var(--safe-b)); font-size: 20px; }
+/* Version 26: the lair (walking as Ronnie) */
+#touch.lair .tb:not(#tb-boost):not(#tb-use) { display: none; }
+#touch:not(.lair) #tb-use { display: none; }
+#tb-use { width: 96px; height: 96px; right: calc(34px + var(--safe-r)); bottom: calc(132px + var(--safe-b)); background: var(--yellow); font-size: 24px; }
+#lairui { position: fixed; inset: 0; pointer-events: none; }
+#lairui .room { position: absolute; top: calc(14px + var(--safe-t)); left: 50%; transform: translateX(-50%); font-family: var(--comic); font-size: 30px; color: #fff; -webkit-text-stroke: 1px var(--ink); text-shadow: 2px 2px 0 var(--ink); letter-spacing: .06em; white-space: nowrap; }
+#lairui .lhint { position: absolute; top: calc(56px + var(--safe-t)); left: 50%; transform: translateX(-50%); font-family: var(--body); font-weight: 800; font-size: 15px; letter-spacing: .08em; color: var(--yellow); text-shadow: 0 1px 5px rgba(0,0,0,.85); white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
+#lairui .use { position: absolute; bottom: calc(26px + var(--safe-b)); left: 50%; transform: translateX(-50%) scale(.9); opacity: 0; transition: opacity .15s, transform .15s; background: rgba(16,28,60,.9); border: 3px solid var(--cyan); border-radius: 30px; padding: 8px 20px 8px 10px; font-family: var(--body); font-weight: 800; color: #fff; font-size: 18px; white-space: nowrap; display: flex; align-items: center; gap: 10px; }
+#lairui .use.on { opacity: 1; transform: translateX(-50%) scale(1); }
+#lairui .use .k { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; border-radius: 17px; background: #3dbb4a; color: #fff; font-size: 17px; padding: 0 8px; box-sizing: border-box; }
+#lairui .use .k.key { background: #fff; color: var(--ink); border-radius: 8px; }
+#lairui .back { position: absolute; right: calc(10px + var(--safe-r)); top: calc(10px + var(--safe-t)); pointer-events: auto; font-size: 16px; padding: 4px 12px; }
+#pick { position: fixed; left: 50%; bottom: calc(24px + var(--safe-b)); transform: translateX(-50%); display: flex; align-items: center; gap: 12px; pointer-events: auto; }
+#pick .lv { font-family: var(--comic); font-size: 40px; color: #fff; -webkit-text-stroke: 1px var(--ink); text-shadow: 2px 2px 0 var(--ink); min-width: 220px; text-align: center; }
+#pick .lv small { display: block; font-size: 16px; color: var(--yellow); -webkit-text-stroke: 0; text-shadow: 0 1px 4px rgba(0,0,0,.8); font-family: var(--body); font-weight: 800; letter-spacing: .1em; }
+#pick .btn { font-size: 26px; padding: 6px 18px; }
+#ws.lab #launch { font-size: 26px; }
+#ws.lab #showoff, #ws.lab #bubble { display: none; }
 #tb-fire { width: 76px; height: 76px; right: calc(34px + var(--safe-r)); bottom: calc(128px + var(--safe-b)); background: var(--red); color: var(--white); font-size: 21px; }
 #tb-cam { width: 46px; height: 46px; right: calc(200px + var(--safe-r)); bottom: calc(20px + var(--safe-b)); font-size: 13px; }
 #tb-missile { width: 66px; height: 66px; right: calc(122px + var(--safe-r)); bottom: calc(132px + var(--safe-b)); font-size: 12px; --c: #ffb347; }

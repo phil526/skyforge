@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import glbB64 from '../assets/models/q/workshop_props.glb';
+import lairB64 from '../assets/models/q/lair_props.glb';
 
 // Workshop models built in Blender (tools/blender/workshop_props.py): hangar shell, suit rig, doors,
 // robot arm pieces, Rivet, drones, crane, benches, tool chests, welder, screens, racks, feeders,
@@ -27,12 +28,16 @@ function b64ToBuf(b64: string) {
 }
 
 function convert(src: THREE.MeshStandardMaterial): THREE.Material {
-  const name = (src.name || '').replace('SF_K_', '');
+  // the lair's materials (Version 26, tools/blender/lair.py) are SF_L_<name>: kept apart as L_<name>
+  const name = (src.name || '').replace('SF_K_', '').replace('SF_L_', 'L_');
   const hit = mats.get(name);
   if (hit) return hit;
+  const base = name.replace(/^L_/, '');
   let m: THREE.Material;
-  if (GLOW[name]) {
-    m = new THREE.MeshBasicMaterial({ color: src.color.clone().multiplyScalar(GLOW[name]) });
+  if (base === 'glass') {
+    m = new THREE.MeshBasicMaterial({ color: src.color.clone(), transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+  } else if (GLOW[base]) {
+    m = new THREE.MeshBasicMaterial({ color: src.color.clone().multiplyScalar(GLOW[base]) });
     m.userData.base = (m as THREE.MeshBasicMaterial).color.clone();
   } else {
     m = new THREE.MeshToonMaterial({ color: src.color, gradientMap: wsToonG });
@@ -44,7 +49,10 @@ function convert(src: THREE.MeshStandardMaterial): THREE.Material {
 
 export async function loadWorkshopProps() {
   if (props.size) return;
-  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  for (const b64 of [glbB64, lairB64]) await loadGlb(b64 as unknown as string);
+}
+async function loadGlb(b64: string) {
+  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(b64), '');
   dequantize(gltf.scene);
   for (const child of [...gltf.scene.children]) {
     child.traverse((o) => {
