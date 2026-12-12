@@ -27,6 +27,7 @@ export async function loadSentryModel() {
   dequantize(rg.scene);
   rg.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh && !ruinsGeo) ruinsGeo = (o as THREE.Mesh).geometry; });
 }
+export function sentryModel() { return model; }
 /** Version 18: old stone ruins (Blender, tools/blender/ruins.py) the nests guard in the realistic jungle */
 export let ruinsGeo: THREE.BufferGeometry | null = null;
 
@@ -57,6 +58,17 @@ function halo() {
   return (haloTex = new THREE.CanvasTexture(c));
 }
 
+/** Version 26: the Holo Deck uses the same drones as holograms, in a closed room, tuned by the level */
+export interface SentryOpts {
+  homes: THREE.Vector3[];
+  floor: number;
+  box: { min: THREE.Vector3; max: THREE.Vector3 };
+  /** stand-off distance from the suit */
+  rad: [number, number];
+  burst: number; gap: number; boltSpeed: number; health: number; speed: number;
+  skin: THREE.Material;
+}
+
 export class Sentries {
   targets: Target[] = [];
   list: Sentry[] = [];
@@ -76,9 +88,10 @@ export class Sentries {
   private rings: THREE.InstancedMesh | null = null;
   private ringM = new THREE.Matrix4(); private ringQ = new THREE.Quaternion(); private ringS = new THREE.Vector3(); private ringP = new THREE.Vector3();
 
-  constructor(private scene: THREE.Scene, private world: World, private pilot: Pilot) {
+  constructor(private scene: THREE.Scene, private world: World, private pilot: Pilot, private o?: SentryOpts) {
     scene.add(this.group);
-    NESTS.forEach(([x, z], n) => {
+    if (o) o.homes.forEach((h, i) => this.add(h.clone(), i));
+    else NESTS.forEach(([x, z], n) => {
       const gy = Math.max(terrainHeight(x, z), 0);
       for (let i = 0; i < PER_NEST; i++) {
         const a = (i / PER_NEST) * Math.PI * 2 + n;
@@ -118,6 +131,12 @@ export class Sentries {
       fireCd: 1.5 + Math.random() * 2.5, burst: 0, burstCd: 0, seed: Math.random() * 10, nest,
     };
     s.t = { kind: 'drone', obj, radius: 1.7, alive: true, color: new THREE.Color('#ff3a1a'), hp: 2, sentry: true, health: 560, maxHealth: 560 };
+    if (this.o) {
+      const O = this.o;
+      s.t.health = s.t.maxHealth = O.health; s.t.color = new THREE.Color('#40f2ff');
+      s.alert = true; s.rad = O.rad[0] + Math.random() * (O.rad[1] - O.rad[0]); s.hgt = 1 + Math.random() * 6;
+      obj.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh && !c.name.startsWith('sentry_eye')) { m.material = O.skin; m.castShadow = false; } });
+    }
     this.list.push(s); this.targets.push(s.t);
   }
 
@@ -132,13 +151,13 @@ export class Sentries {
       const o = s.obj;
       const toP = p.pos.clone().sub(o.position);
       const d = toP.length();
-      if (!s.alert && d < ALERT) {
+      if (!s.alert && d < ALERT && !this.o) {
         s.alert = true;
         // the whole nest wakes up together
         for (const q of this.list) if (q.nest === s.nest) q.alert = true;
         if (this.warnCd <= 0) { this.warnCd = 6; sfx.alarm(2); }
       }
-      if (s.alert && d > ALERT * 1.9) s.alert = false;
+      if (s.alert && d > ALERT * 1.9 && !this.o) s.alert = false;
       anyAlert = anyAlert || s.alert;
       // where it wants to be: circling the suit at a stand-off distance, or bobbing at home
       let want: THREE.Vector3;
@@ -146,13 +165,15 @@ export class Sentries {
         s.ang += s.dir * dt * (0.35 + 0.15 * Math.sin(time * 0.7 + s.seed));
         if (Math.random() < dt * 0.15) s.dir *= -1;
         want = new THREE.Vector3(p.pos.x + Math.cos(s.ang) * s.rad, p.pos.y + s.hgt, p.pos.z + Math.sin(s.ang) * s.rad);
-        const g = Math.max(terrainHeight(want.x, want.z), 0) + 6;
+        const g = this.o ? this.o.floor + 3 : Math.max(terrainHeight(want.x, want.z), 0) + 6;
         if (want.y < g) want.y = g;
+        if (this.o) { const B = this.o.box; want.x = THREE.MathUtils.clamp(want.x, B.min.x + 4, B.max.x - 4); want.z = THREE.MathUtils.clamp(want.z, B.min.z + 4, B.max.z - 4); want.y = Math.min(want.y, B.max.y - 4); }
       } else {
         want = s.home.clone().add(new THREE.Vector3(Math.sin(time * 0.6 + s.seed) * 3, Math.sin(time * 1.3 + s.seed) * 1.2, Math.cos(time * 0.5 + s.seed) * 3));
       }
       const steer = want.sub(o.position).multiplyScalar(s.alert ? 1.1 : 0.8);
-      if (steer.length() > (s.alert ? 26 : 8)) steer.setLength(s.alert ? 26 : 8);
+      const top = this.o ? this.o.speed : 26;
+      if (steer.length() > (s.alert ? top : 8)) steer.setLength(s.alert ? top : 8);
       s.vel.lerp(steer, 1 - Math.exp(-dt * 2.2));
       o.position.addScaledVector(s.vel, dt);
       // face the suit when alert (tilting into its movement), otherwise slowly scan around
@@ -167,10 +188,10 @@ export class Sentries {
       // shooting: short bursts of three bolts, then a pause
       if (s.alert && d < FIRE_RANGE) {
         s.fireCd -= dt;
-        if (s.fireCd <= 0 && s.burst === 0) { s.burst = 3; s.burstCd = 0; sfx.at('zap', o.position, { vol: 0.3, ref: 20, max: 200 }); }
+        if (s.fireCd <= 0 && s.burst === 0) { s.burst = this.o ? this.o.burst : 3; s.burstCd = 0; sfx.at('zap', o.position, { vol: 0.3, ref: 20, max: 200 }); }
         if (s.burst > 0) {
           s.burstCd -= dt;
-          if (s.burstCd <= 0) { this.fire(s, d); s.burst--; s.burstCd = 0.2; if (s.burst === 0) s.fireCd = 2.8 + Math.random() * 1.8; }
+          if (s.burstCd <= 0) { this.fire(s, d); s.burst--; s.burstCd = 0.2; if (s.burst === 0) s.fireCd = this.o ? this.o.gap * (0.8 + Math.random() * 0.5) : 2.8 + Math.random() * 1.8; }
         }
       }
     }
@@ -179,7 +200,7 @@ export class Sentries {
     if (this.rings) {
       this.list.forEach((s, i) => {
         const o = s.obj.position;
-        const gy = Math.max(terrainHeight(o.x, o.z), 0) + 0.15;
+        const gy = (this.o ? this.o.floor : Math.max(terrainHeight(o.x, o.z), 0)) + 0.15;
         const h = o.y - gy;
         const r = s.t.alive && h < 70 ? 2.6 * (1 + Math.sin(time * 4 + s.seed) * 0.06) * (s.alert ? 1.15 : 1) : 0.0001;
         this.ringP.set(o.x, gy, o.z); this.ringS.set(r, 1, r);
@@ -195,9 +216,10 @@ export class Sentries {
     const p = this.pilot;
     const from = s.obj.localToWorld(new THREE.Vector3(0, -0.24, 0.66));
     // aim a little ahead of the suit, with a touch of spread so they can be dodged
-    const lead = p.vel.clone().multiplyScalar((d / BOLT_SPEED) * 0.55);
+    const BS = this.o ? this.o.boltSpeed : BOLT_SPEED;
+    const lead = p.vel.clone().multiplyScalar((d / BS) * 0.55);
     const aim = p.pos.clone().add(lead).add(new THREE.Vector3((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2));
-    const vel = aim.sub(from).setLength(BOLT_SPEED);
+    const vel = aim.sub(from).setLength(BS);
     const real = suitLook.real;
     const m = new THREE.Mesh(real ? BOLT_GEO_R : BOLT_GEO, this.coreMat);
     if (real) {
@@ -218,7 +240,8 @@ export class Sentries {
       b.life -= dt;
       const prev = b.m.position.clone();
       b.m.position.addScaledVector(b.vel, dt);
-      let dead = b.life <= 0 || b.m.position.y < Math.max(terrainHeight(b.m.position.x, b.m.position.z), 0);
+      let dead = b.life <= 0 || b.m.position.y < (this.o ? this.o.floor : Math.max(terrainHeight(b.m.position.x, b.m.position.z), 0));
+      if (this.o && !dead) { const B = this.o.box, q = b.m.position; dead = q.x < B.min.x || q.x > B.max.x || q.z < B.min.z || q.z > B.max.z || q.y > B.max.y; }
       if (!dead && !b.back) {
         // the shield catches it and bounces it back where it came from
         const n = p.shieldBlock(prev, b.m.position);

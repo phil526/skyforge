@@ -4,9 +4,10 @@ import { Pilot, Target } from './flight';
 import { sfx } from './audio';
 import { prop } from './props';
 import { Sentries } from './sentry';
+import { holoGridMaterial, holoSkin } from './holo';
 import { VALLEY_RIVER, vCentre } from './valley';
 
-export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry' | 'valley';
+export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry' | 'valley' | 'train';
 
 export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: string; medals?: [number, number, number] }[] = [
   { id: 'race', name: 'Sky Ring Race', blurb: 'Fly through 12 rings around the islands as fast as you can.', icon: '◎', medals: [50, 70, 100] },
@@ -17,6 +18,23 @@ export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: strin
   { id: 'valley', name: 'Valley Run', blurb: 'Race up the Jungle Valley: low along the river, round the rock spires and up the big waterfall.', icon: '⛰', medals: [40, 55, 80] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
+
+// Version 26: the Holo Deck (training from the Rocket Tower lair). A hologram room high above the islands,
+// waves of holo drones, any level from 1 (easy) to 10 (max). Not on the mission list: you start it in the lair.
+export const TRAIN_INFO = { id: 'train' as MissionId, name: 'Holo Deck', blurb: 'Training in the hologram room. Pick any level from 1 to 10!', icon: '🎯' };
+export const train = { level: 1 };
+export const ARENA = { c: new THREE.Vector3(-420, 800, -160), hx: 40, hz: 40, h: 36 };
+export function trainSetup(L: number) {
+  return {
+    waves: L <= 2 ? 1 : L <= 5 ? 2 : L <= 8 ? 3 : 4, per: 2 + Math.ceil(L / 2), health: 220 + 45 * L,
+    gap: Math.max(0.9, 4.2 - 0.33 * L), burst: L < 4 ? 1 : L < 8 ? 2 : 3, boltSpeed: 26 + 2.5 * L, speed: 14 + 2 * L, blocks: 2 + Math.floor(L / 2),
+  };
+}
+export function trainMedals(L: number): [number, number, number] {
+  const S = trainSetup(L), n = S.waves * S.per, g = Math.round(10 + n * 3.4 + S.waves * 2);
+  return [g, Math.round(g * 1.45), Math.round(g * 2.1)];
+}
+export function missionInfo(id: MissionId) { return id === 'train' ? { ...TRAIN_INFO, name: `Holo Deck · Level ${train.level}`, medals: trainMedals(train.level) } : MISSIONS.find((m) => m.id === id)!; }
 
 export const toonG = (() => {
   const d = new Uint8Array([120, 120, 120, 255, 200, 200, 200, 255, 255, 255, 255, 255]);
@@ -170,6 +188,7 @@ export class Mission {
     if (id === 'range' || id === 'free') this.buildTargets();
     if (id === 'deliver') this.buildDeliver();
     if (id === 'sentry') { this.sentries = new Sentries(scene, world, pilot); this.targets.push(...this.sentries.targets); }
+    if (id === 'train') this.buildArena();
     pilot.targets = this.targets;
     pilot.onPop = (t) => {
       if (t.sentry) { sfx.ring(); const left = this.total - this.count; if (left > 0 && left % 3 === 0) this.say(`Nest cleared! ${left} sentries to go`, 2.5); return; }
@@ -212,6 +231,87 @@ export class Mission {
   }
 
   get isRace() { return this.id === 'race' || this.id === 'valley'; }
+
+  // ------------------------------------------------------------------ Holo Deck
+  private waveSets: Sentries[] = [];
+  private wave = 0;
+  private waveT = -1;
+  private trainTotal = 0;
+  private arenaBoxes: { min: THREE.Vector3; max: THREE.Vector3 }[] = [];
+  private grid: THREE.ShaderMaterial | null = null;
+  private blockMat: THREE.ShaderMaterial | null = null;
+  private blocks: THREE.Mesh[] = [];
+  private skin: THREE.ShaderMaterial | null = null;
+  private buildArena() {
+    const A = ARENA, S = trainSetup(train.level);
+    this.trainTotal = S.waves * S.per;
+    this.grid = holoGridMaterial(2.5);
+    this.grid.uniforms.uCentre.value.copy(A.c); this.grid.uniforms.uBoot.value = 0;
+    const room = new THREE.Mesh(new THREE.BoxGeometry(A.hx * 2, A.h, A.hz * 2), this.grid);
+    room.position.copy(A.c).setY(A.c.y + A.h / 2);
+    this.group.add(room);
+    const add = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => { const b = { min: new THREE.Vector3(x0, y0, z0), max: new THREE.Vector3(x1, y1, z1) }; this.arenaBoxes.push(b); this.world.boxes.push(b); };
+    const { x, y, z } = A.c;
+    add(x - A.hx - 2, y - 4, z - A.hz - 2, x + A.hx + 2, y, z + A.hz + 2);                      // floor
+    add(x - A.hx - 2, y + A.h, z - A.hz - 2, x + A.hx + 2, y + A.h + 4, z + A.hz + 2);          // ceiling
+    add(x - A.hx - 4, y, z - A.hz - 2, x - A.hx, y + A.h, z + A.hz + 2);                        // walls
+    add(x + A.hx, y, z - A.hz - 2, x + A.hx + 4, y + A.h, z + A.hz + 2);
+    add(x - A.hx - 2, y, z - A.hz - 4, x + A.hx + 2, y + A.h, z - A.hz);
+    add(x - A.hx - 2, y, z + A.hz, x + A.hx + 2, y + A.h, z + A.hz + 4);
+    // hologram cover blocks rise out of the floor (more on the higher levels)
+    this.blockMat = holoGridMaterial(1.2, THREE.FrontSide);
+    this.blockMat.uniforms.uBase.value.set('#0b2236'); this.blockMat.uniforms.uCentre.value.copy(A.c);
+    let seed = 11 + train.level * 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < S.blocks; i++) {
+      const w = 3 + rnd() * 5, d = 3 + rnd() * 5, h = 3 + rnd() * 9;
+      let bx = 0, bz = 0;
+      for (let k = 0; k < 10; k++) { bx = x + (rnd() - 0.5) * (A.hx * 2 - 16); bz = z + (rnd() - 0.5) * (A.hz * 2 - 16); if (Math.hypot(bx - x, bz - (z - 30)) > 12) break; }
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), this.blockMat);
+      m.position.set(bx, y + h / 2, bz); m.scale.y = 0.01; m.userData.h = h;
+      this.group.add(m); this.blocks.push(m);
+      add(bx - w / 2, y, bz - d / 2, bx + w / 2, y + h, bz + d / 2);
+    }
+    this.skin = holoSkin(new THREE.Color(0.35, 1.4, 2.3));
+  }
+  private spawnWave() {
+    const A = ARENA, S = trainSetup(train.level);
+    const homes: THREE.Vector3[] = [];
+    for (let i = 0; i < S.per; i++) {
+      const a = (i / S.per) * Math.PI * 2 + this.wave;
+      homes.push(new THREE.Vector3(A.c.x + Math.cos(a) * 24, A.c.y + 8 + (i % 3) * 4, A.c.z + 10 + Math.sin(a) * 18));
+    }
+    const set = new Sentries(this.scene, this.world, this.pilot, {
+      homes, floor: A.c.y, box: { min: new THREE.Vector3(A.c.x - A.hx, A.c.y, A.c.z - A.hz), max: new THREE.Vector3(A.c.x + A.hx, A.c.y + A.h, A.c.z + A.hz) },
+      rad: [12, 22], burst: S.burst, gap: S.gap, boltSpeed: S.boltSpeed, health: S.health, speed: S.speed, skin: this.skin!,
+    });
+    this.waveSets.push(set);
+    this.targets.push(...set.targets);
+    this.wave++;
+    sfx.alarm(1.2); sfx.chargeUp();
+    this.say(this.wave === S.waves ? (S.waves > 1 ? 'Final wave!' : 'Knock out the holo drones!') : `Wave ${this.wave} of ${S.waves}!`, 2.2);
+    for (const t of set.targets) this.pilot.waves.spawn(t.obj.position.clone(), this.pilot.camera.quaternion, '#40f2ff', 5, 0.5);
+  }
+  private trainUpdate(dt: number) {
+    const S = trainSetup(train.level);
+    if (this.grid) { this.grid.uniforms.uTime.value = this.t; this.grid.uniforms.uBoot.value = Math.min(1, this.t / 1.4); }
+    if (this.blockMat) this.blockMat.uniforms.uTime.value = this.t;
+    if (this.skin) this.skin.uniforms.uTime.value = this.t;
+    for (const b of this.blocks) b.scale.y += (1 - b.scale.y) * (1 - Math.exp(-dt * (this.t > 0.8 ? 3 : 0)));
+    for (const w of this.waveSets) w.update(dt, this.t);
+    if (this.wave === 0) {
+      const n = 3 - Math.floor(this.t / 0.8);
+      if (this.t > 0.2 && this.waveT !== n && n > 0) { this.waveT = n; sfx.countBeep(false); }
+      if (this.t >= 2.4) { sfx.countBeep(true); this.started = true; this.spawnWave(); }
+      return n > 0 ? `LEVEL ${train.level} · ${n}...` : 'GO!';
+    }
+    const left = this.targets.filter((t) => t.alive).length;
+    if (left === 0 && !this.done) {
+      if (this.wave >= S.waves) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
+      else if (this.waveT < 0) { this.waveT = 1.6; this.say('Wave cleared!', 1.5); sfx.ring(); }
+      else { this.waveT -= dt; if (this.waveT <= 0) { this.waveT = -1; this.spawnWave(); } }
+    }
+    return this.pilot.aimK < 0.5 ? 'Hold LT (right mouse) to aim · SHIELD bounces bolts back' : 'Lock on and fire missiles!';
+  }
 
   /** Valley Run: out over the sea to the Jungle Valley, low up the river between the spires, then up the big fall */
   private buildValley() {
@@ -317,7 +417,7 @@ export class Mission {
     for (const t of this.targets) t.update?.(0, 0);
   }
 
-  get total() { return this.isRace ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
+  get total() { return this.id === 'train' ? this.trainTotal : this.isRace ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
   get count() {
     if (this.isRace) return this.ringIdx;
     if (this.id === 'rescue') return this.people.filter((p) => p.state === 'safe').length;
@@ -343,7 +443,12 @@ export class Mission {
     let hint = '';
     for (const t of this.targets) if (t.alive) t.update?.(dt, this.t);
     this.sentries?.update(dt, this.t);
-    if (this.isRace) {
+    if (this.id === 'train') {
+      hint = this.trainUpdate(dt);
+      let best: THREE.Vector3 | null = null, bd = 1e9;
+      for (const t of this.targets) if (t.alive) { const d = t.obj.position.distanceTo(p.pos); if (d < bd) { bd = d; best = t.obj.position; } }
+      target = best;
+    } else if (this.isRace) {
       for (const r of this.rings) (r.userData.glow.material as THREE.MeshBasicMaterial).color.setHSL(0.13, 1, 0.75 + Math.sin(this.t * 6) * 0.1);
       const ring = this.rings[this.ringIdx];
       if (ring) {
@@ -484,7 +589,7 @@ export class Mission {
       }
     }
     // start the clock as soon as the player leaves the hangar
-    if (!this.started && p.pos.distanceTo(this.world.hangarDoor) > 15) this.started = true;
+    if (!this.started && this.id !== 'train' && p.pos.distanceTo(this.world.hangarDoor) > 15) this.started = true;
     // guide arrow
     // (hidden while aiming over the shoulder: it would sit right in front of the crosshair)
     if (target && p.aimK < 0.5) {
@@ -495,13 +600,14 @@ export class Mission {
       this.arrow.lookAt(target);
       this.arrow.scale.setScalar(p.scale * (1 + Math.sin(this.t * 6) * 0.06));
     } else this.arrow.visible = false;
-    const title = MISSIONS.find((m) => m.id === this.id)!.name;
+    const title = missionInfo(this.id).name;
     let progress = '';
     if (this.isRace) progress = `RING ${Math.min(this.ringIdx + 1, this.total)}/${this.total}`;
     else if (this.id === 'rescue') progress = `SAVED ${this.count}/${this.total}`;
     else if (this.id === 'range') progress = `TARGETS ${this.count}/${this.total}`;
     else if (this.id === 'deliver') progress = `DELIVERED ${this.count}/${this.total}`;
     else if (this.id === 'sentry') progress = `SENTRIES ${this.count}/${this.total}`;
+    else if (this.id === 'train') progress = `WAVE ${Math.max(1, this.wave)}/${trainSetup(train.level).waves} · DRONES ${this.count}/${this.total}`;
     else progress = 'FREE FLIGHT';
     const carried = this.id === 'deliver' ? this.bag.length : this.carried.length;
     const capacity = this.id === 'deliver' ? Math.min(p.params.carry + 1, 5) : p.params.carry;
@@ -517,17 +623,21 @@ export class Mission {
     if (this.id === 'deliver') { this.drops.forEach((d) => !d.done && out.push({ p: d.pos, c: '#ffd23a' })); out.push({ p: this.depot, c: '#40f2ff' }); }
     if (this.id === 'range' || this.id === 'free') out.push({ p: RANGE_CENTRE, c: '#ff8514' });
     this.sentries?.markers(out);
+    for (const w of this.waveSets) w.markers(out);
     return out;
   }
 
   dispose() {
     this.sentries?.dispose();
+    for (const w of this.waveSets) w.dispose();
+    for (const b of this.arenaBoxes) { const i = this.world.boxes.indexOf(b); if (i >= 0) this.world.boxes.splice(i, 1); }
+    this.arenaBoxes.length = 0;
     this.scene.remove(this.group, this.arrow);
   }
 }
 
 export function medalFor(id: MissionId, time: number): 'gold' | 'silver' | 'bronze' | null {
-  const m = MISSIONS.find((x) => x.id === id)?.medals;
+  const m = id === 'train' ? trainMedals(train.level) : MISSIONS.find((x) => x.id === id)?.medals;
   if (!m) return null;
   return time <= m[0] ? 'gold' : time <= m[1] ? 'silver' : time <= m[2] ? 'bronze' : null;
 }

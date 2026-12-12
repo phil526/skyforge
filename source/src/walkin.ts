@@ -31,8 +31,8 @@ export async function loadKidLibrary() {
   }
 }
 
-const KID_LEG = 0.74;        // Ronnie's legs are 0.74 of the suit's, so his stride is too
-const KID_WALK = 1.7, KID_RUN = 3.9;
+export const KID_LEG = 0.74;        // Ronnie's legs are 0.74 of the suit's, so his stride is too
+export const KID_WALK = 1.7, KID_RUN = 3.9;
 
 /** Ronnie on foot: the same joint layout as the suit (smaller), posed with the same walk cycle */
 export class Kid {
@@ -97,7 +97,7 @@ export class Kid {
     }
   }
 }
-const KID_STAND: Pose = { upperarm_L: { z: 0.1 }, upperarm_R: { z: -0.1 }, forearm_L: { x: -0.2 }, forearm_R: { x: -0.2 }, thigh_L: { z: 0.03 }, thigh_R: { z: -0.03 } };
+export const KID_STAND: Pose = { upperarm_L: { z: 0.1 }, upperarm_R: { z: -0.1 }, forearm_L: { x: -0.2 }, forearm_R: { x: -0.2 }, thigh_L: { z: 0.03 }, thigh_R: { z: -0.03 } };
 /** a little wave at the suit as Ronnie walks up */
 const KID_THUMBS: Pose = { ...KID_STAND, upperarm_R: { x: -1.2, z: -0.3 }, forearm_R: { x: -1.1 }, head: { x: -0.15 } };
 
@@ -117,7 +117,7 @@ const SUIT_FLEX: Pose = {
 
 export class WalkIn {
   kid = new Kid();
-  phase: 'walk' | 'enter' | 'close' | 'ready' | 'done' = 'walk';
+  phase: 'open' | 'walk' | 'enter' | 'close' | 'ready' | 'done' = 'walk';
   /** where the suit stands (its feet) and the way it faces */
   suitAt: THREE.Vector3;
   yaw: number;
@@ -138,7 +138,9 @@ export class WalkIn {
   private clanked = 0; private visorDone = false;
   shake = 0;
 
-  constructor(private scene: THREE.Scene, private suit: Suit, private world: World, private cam: THREE.PerspectiveCamera, private scale: number) {
+  /** `at` (Version 26, the lair): Ronnie is already behind the suit; it opens up and he climbs straight in */
+  constructor(private scene: THREE.Scene, private suit: Suit, private world: World, private cam: THREE.PerspectiveCamera, private scale: number,
+    at?: { suit: THREE.Vector3; kid: THREE.Vector3; yaw: number; kidYaw: number; camPos: THREE.Vector3; camLook: THREE.Vector3 }) {
     this.yaw = world.launchDir;
     const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const door = world.hangarDoor;
@@ -152,6 +154,7 @@ export class WalkIn {
     this.suitAt.y = Math.max(0, world.groundAt(this.suitAt.x, this.suitAt.z));
     this.kidPos.y = Math.max(0, world.groundAt(this.kidPos.x, this.kidPos.z));
     this.kidYaw = this.yaw; this.camYaw = this.yaw;
+    if (at) { this.yaw = at.yaw; this.suitAt.copy(at.suit); this.kidPos.copy(at.kid); this.kidYaw = at.kidYaw; this.camYaw = at.yaw; }
     scene.add(this.kid.root);
     this.steam = new Particles(260, false);
     scene.add(this.steam.points);
@@ -170,8 +173,8 @@ export class WalkIn {
     this.pad = new THREE.Group();
     this.pad.add(new THREE.Mesh(new THREE.RingGeometry(0.42, 0.5, 40).rotateX(-Math.PI / 2), this.padMat));
     this.pad.add(new THREE.Mesh(new THREE.RingGeometry(0.62, 0.66, 40).rotateX(-Math.PI / 2), this.padMat));
-    const at = this.entryPoint();
-    this.pad.position.set(at.x, this.suitAt.y + 0.03, at.z);
+    const ep0 = this.entryPoint();
+    this.pad.position.set(ep0.x, this.suitAt.y + 0.03, ep0.z);
     scene.add(this.pad);
     const ag = new THREE.ConeGeometry(0.16, 0.34, 4).rotateX(Math.PI);
     this.arrow = new THREE.Mesh(ag, new THREE.MeshBasicMaterial({ color: '#ffb347', transparent: true, opacity: 0.95 }));
@@ -180,6 +183,11 @@ export class WalkIn {
     this.kid.root.rotation.y = this.kidYaw;
     // camera starts behind Ronnie looking past him at the suit
     this.walkCamWant(this.camPos, this.camLook);
+    if (at) {
+      this.camPos.copy(at.camPos); this.camLook.copy(at.camLook);
+      this.phase = 'open'; this.applyOpen(0); this.hint = 'Suiting up!';
+      this.enterFrom.copy(this.kidPos); this.enterYaw = this.kidYaw;
+    }
     cam.position.copy(this.camPos); cam.lookAt(this.camLook);
     sfx.hiss(0.6);
   }
@@ -292,8 +300,10 @@ export class WalkIn {
     const k = this.kid;
     const pulse = 0.55 + 0.45 * Math.sin(this.t * 5);
     this.padMat.opacity = this.phase === 'walk' ? 0.35 + 0.5 * pulse : Math.max(0, this.padMat.opacity - dt * 2);
+    if (this.phase === 'open' && this.t < 0.02) this.padMat.opacity = 0;
     const ep = this.entryPoint();
     (this.arrow.material as THREE.MeshBasicMaterial).opacity = this.phase === 'walk' ? 0.95 : 0;
+    this.arrow.visible = this.phase === 'walk';
     this.arrow.position.set(ep.x, this.suitAt.y + 1.0 + Math.sin(this.t * 3.2) * 0.12, ep.z);
     this.arrow.rotation.y += dt * 2.2;
     // idle steam from the open suit
@@ -304,7 +314,16 @@ export class WalkIn {
       this.puff(j.getWorldPosition(new THREE.Vector3()), 2, 0.35);
     }
 
-    if (this.phase === 'walk') {
+    if (this.phase === 'open') {
+      // the plates swing out (the lair start), then he steps in
+      const u = Math.min(1, this.t / 0.7);
+      this.applyOpen(smooth01(u));
+      k.amp = 0; k.setPose(KID_STAND, 10);
+      this.closeCam(tmpA, tmpB);
+      const w = 1 - Math.exp(-dt * 2.6);
+      this.camPos.lerp(tmpA, w); this.camLook.lerp(tmpB, w);
+      if (u >= 1) { this.phase = 'enter'; this.t = 0; sfx.servo(0.6, true); }
+    } else if (this.phase === 'walk') {
       // the stick walks Ronnie around, relative to the camera; BOOST runs
       let mx = s.lx, my = s.ly;
       const mag = Math.min(1, Math.hypot(mx, my));
