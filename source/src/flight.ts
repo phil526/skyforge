@@ -79,7 +79,9 @@ interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: nu
 const ROLL_TIME = 0.6;
 
 // ---- walking and running on the ground
-const WALK_SPEED = 2.6, RUN_SPEED = 7.5;   // m/s for a scale-1 suit
+const WALK_SPEED = 2.6, RUN_SPEED = 7.5;   // m/s for a scale-1 suit (gait blend points)
+const JOG_SPEED = 6.5, SPRINT_SPEED = 13;   // ground speeds (Version 20.1: fast and smooth like the clip)
+const DASH_TIME = 0.32, DASH_SPEED = 26;
 const D = Math.PI / 180;
 /** gait keyframes for one leg through one stride: [phase 0..1, hip swing forward, knee bend, foot pitch (toes down +)] in degrees.
  *  0 = heel strike, then the foot rolls flat, the body passes over it, the heel lifts, the toes push off and the knee swings through. */
@@ -261,6 +263,7 @@ export class Pilot {
   private boomSfxCd = 0;
   private rockT = 0;
   // ---- walking on the ground
+  private walkBack = false; private camSide = 0; private dashT = -1; private dashCd = 0; private dashF = 0; private dashS = 0; private hipYaw = 0;
   private walkV = 0; private walkPh = 0; private liftT = 0; private braked = false;
   private gaitAmp = 0; private gaitRun = 0; private hop = 0; private rootDrop = 0;
   // landing: coming down (STOP or FLY off), how high the drop started, the touchdown animation
@@ -646,7 +649,8 @@ export class Pilot {
 
   /** Barrel roll the way you are steering (or the way you last steered). */
   roll() {
-    if (this.rollT >= 0 || this.rollCd > 0 || this.landed) return false;
+    if (this.landed) return this.dash();
+    if (this.rollT >= 0 || this.rollCd > 0) return false;
     const lx = input.state.lx;
     this.rollDir = Math.abs(lx) > 0.2 ? Math.sign(lx) : this.lastSide;
     this.rollT = 0; this.rollCd = ROLL_TIME + 0.25;
@@ -654,6 +658,30 @@ export class Pilot {
     return true;
   }
   get rolling() { return this.rollT >= 0; }
+
+  /** on the ground: a quick evade dash the way the stick points (sideways if it is centred) */
+  dash() {
+    if (this.dashCd > 0 || (this.landT >= 0 && this.landT < 0.3)) return false;
+    const s = input.state;
+    let f = s.ly, sd = s.lx - s.kx;
+    const l = Math.hypot(f, sd);
+    if (l < 0.25) { f = 0; sd = this.lastSide; } else { f /= l; sd /= l; }
+    this.dashF = f; this.dashS = sd; this.dashT = 0; this.dashCd = 0.55;
+    const sc = this.scale;
+    sfx.whoosh(); sfx.hiss(0.25);
+    this.kickT = 0.35; this.shake = Math.max(this.shake, 0.18);
+    // a burst of dust and a thruster puff kicked out the other way
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const dx = fx * f - fz * sd, dz = fz * f + fx * sd;
+    const gy = this.pos.y - 1.0 * sc;
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.dust.emit(new THREE.Vector3(this.pos.x + Math.cos(a) * 0.5, gy + 0.2, this.pos.z + Math.sin(a) * 0.5), new THREE.Vector3(-dx * (6 + Math.random() * 5) + Math.cos(a) * 2, 0.8 + Math.random() * 1.5, -dz * (6 + Math.random() * 5) + Math.sin(a) * 2), 0.7, new THREE.Color('#d8c9a0'), 1.3 * sc, 2.4, -0.4);
+    }
+    for (let i = 0; i < 6; i++) this.wfx.smoke.emit(this.pos.clone().add(new THREE.Vector3(-dx * 0.6, -0.2, -dz * 0.6)), new THREE.Vector3(-dx * 9, 1, -dz * 9), { size: 0.5 * sc, grow: 2 * sc, life: 0.5, alpha: 0.3, spread: 0.6 });
+    this.wfx.flash(this.pos.clone().add(new THREE.Vector3(-dx * 0.5, 0, -dz * 0.5)), '#7ff6ff', 1.6 * sc, 0.1);
+    return true;
+  }
 
   /** 0..1 how recharged the special attacks are (for the button fill) */
   get missileReady() { return 1 - Math.max(0, this.missileCd) / MISSILE_CD; }
@@ -1023,7 +1051,7 @@ export class Pilot {
     this.suit.setPose(pose, this.landed ? (this.landT >= 0 && this.landT < 0.15 ? 26 : 30) : nearGround ? 10 : 8);
     // coming in to land the thrusters flare to slow the drop
     const flare = nearGround ? Math.max(0.55, 1 - this.altitude / (5 * sc)) * 0.9 : 0;
-    this.suit.setFlames(this.landed ? 0 : Math.max(0.25, thrust, this.tilt * 0.5, flare), this.boosting, this.t, dt);
+    this.suit.setFlames(this.landed ? (this.dashT >= 0 ? 0.9 * (1 - this.dashT / DASH_TIME) : 0) : Math.max(0.25, thrust, this.tilt * 0.5, flare), this.boosting || this.dashT >= 0, this.t, dt);
     this.suit.setGimbal(this.landed ? 0 : s.ly, this.landed ? 0 : -s.lx);
     // blaster recoil: each gun jolts back along the arm when it fires
     for (let i = 0; i < 2; i++) {
@@ -1304,15 +1332,29 @@ export class Pilot {
     // a landing holds the suit still for a moment (longer after a super landing)
     const held = this.landT >= 0 && this.landT < (this.landHard ? 0.8 : 0.35);
     const run = s.boost;
-    const max = (run ? RUN_SPEED : WALK_SPEED) * sc * (heavy > 1 ? 0.88 : 1);
-    // aiming: the suit keeps facing the crosshair, so the stick runs forward and back and strafes sideways (backwards at a fair pace)
+    // like a shooter: the suit faces where the camera looks; the left stick runs forward, back and
+    // strafes side to side (fast and smooth), the right stick (arrow keys) turns. BOOST sprints.
     const aim = this.aiming;
-    const want = held ? 0 : s.ly > 0.1 ? s.ly * max : s.ly < -0.1 ? s.ly * max * (aim ? 0.7 : 0.45) : 0;
-    this.walkV += (want - this.walkV) * (1 - Math.exp(-dt * (Math.abs(want) > Math.abs(this.walkV) ? 4.5 : 7)));
-    const wantS = held || !aim ? 0 : s.lx * max * 0.8;
-    this.walkS += (wantS - this.walkS) * (1 - Math.exp(-dt * (Math.abs(wantS) > Math.abs(this.walkS) ? 5 : 8)));
-    if (!held && !aim) this.yaw -= s.lx * (run ? 1.8 : 2.4) * dt;
-    if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
+    const max = (run && !aim ? SPRINT_SPEED : JOG_SPEED) * sc * (heavy > 1 ? 0.88 : 1) * (aim ? 0.85 : 1);
+    const sx = s.lx - s.kx, turnIn = s.rx + s.kx;
+    let wf = held ? 0 : s.ly, ws = held ? 0 : sx;
+    const ml = Math.hypot(wf, ws); if (ml > 1) { wf /= ml; ws /= ml; }
+    const want = wf * max * (wf < 0 ? 0.8 : 1), wantS = ws * max;
+    const accel = (a: number, b: number) => 1 - Math.exp(-dt * (Math.abs(a) > Math.abs(b) ? 7.5 : 10));
+    this.walkV += (want - this.walkV) * accel(want, this.walkV);
+    this.walkS += (wantS - this.walkS) * accel(wantS, this.walkS);
+    if (!held && !aim) this.yaw -= turnIn * 2.5 * dt;
+    if (Math.abs(sx) > 0.2) this.lastSide = Math.sign(sx);
+    // evade dash: a quick thruster burst in the stick's direction (B / R / ROLL on the ground)
+    this.dashCd -= dt;
+    if (this.dashT >= 0) {
+      this.dashT += dt;
+      const u = Math.min(1, this.dashT / DASH_TIME), k = 1 - u * u;
+      // the burst takes over the movement, then hands back smoothly to the stick
+      this.walkV = this.dashF * DASH_SPEED * sc * k + this.walkV * (1 - k);
+      this.walkS = this.dashS * DASH_SPEED * sc * k + this.walkS * (1 - k);
+      if (this.dashT > DASH_TIME) this.dashT = -1;
+    }
     this.pitch = 0; this.speed = Math.hypot(this.walkV, this.walkS);
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
     const vx = fx * this.walkV - fz * this.walkS, vz = fz * this.walkV + fx * this.walkS;
@@ -1326,7 +1368,15 @@ export class Pilot {
     // the gait: how big the steps are and how far it has blended from a walk into a run. Turning on
     // the spot takes small steps too.
     const v = Math.hypot(this.walkV, this.walkS) / sc;
-    const turnStep = held || aim ? 0 : Math.abs(s.lx) * 0.9;
+    // hips turn towards the way the suit is moving (running sideways when strafing); moving backwards the legs step backwards
+    {
+      let m = v > 0.4 ? Math.atan2(this.walkS, this.walkV) : 0;
+      this.walkBack = Math.abs(m) > 1.95;
+      if (this.walkBack) m = m > 0 ? m - Math.PI : m + Math.PI;
+      const hipT = -Math.max(-1.25, Math.min(1.25, m)) * Math.min(1, v / 1.5);
+      this.hipYaw += (hipT - this.hipYaw) * (1 - Math.exp(-dt * 12));
+    }
+    const turnStep = held || aim ? 0 : Math.abs(turnIn) * 0.9;
     const vv = Math.max(v, turnStep);
     const ampT = smooth01(vv / 0.5) * (0.45 + 0.55 * Math.min(1, vv / WALK_SPEED));
     this.gaitAmp += (ampT - this.gaitAmp) * (1 - Math.exp(-dt * 8));
@@ -1335,7 +1385,8 @@ export class Pilot {
     // the stride is worked out from the leg swing so the planted foot does not slide
     const stride = (GAIT_STRIDE.walk + (GAIT_STRIDE.run - GAIT_STRIDE.walk) * this.gaitRun) * Math.max(0.35, this.gaitAmp);
     const prev = this.walkPh;
-    this.walkPh += dt * (vv / stride) * (this.walkV < -0.05 * sc ? -1 : 1);
+    const longer = 1 + Math.max(0, v - RUN_SPEED) / RUN_SPEED * 0.55;   // sprinting: longer strides rather than a frantic cadence
+    this.walkPh += dt * (vv / (stride * longer)) * (this.walkBack ? -1 : 1);
     // running has a little hop between steps
     const f = ((this.walkPh * 2) % 1 + 1) % 1;
     this.hop = this.gaitRun * this.gaitAmp * (f > 0.68 ? Math.sin(Math.PI * (f - 0.68) / 0.32) : 0) * 0.09 * sc;
@@ -1380,11 +1431,15 @@ export class Pilot {
     const c = Math.cos(uL * Math.PI * 2);           // +1 when the left leg is out in front
     const sway = Math.sin(uL * Math.PI * 2);
     const arm = (0.38 + 0.4 * R) * A;
-    const lean = 0.05 * A + 0.26 * R;
-    const turn = -input.state.lx * 0.12 * R;
+    const sp = Math.hypot(this.walkV, this.walkS) / this.scale;
+    const sprint = Math.max(0, Math.min(1, (sp - JOG_SPEED) / (SPRINT_SPEED - JOG_SPEED)));
+    const lean = (0.05 * A + 0.26 * R + 0.14 * sprint) * (this.walkBack ? 0.3 : 1);
+    // lean into a strafe or a dash, like a skier
+    const side = -(this.walkS / this.scale) / SPRINT_SPEED * 0.32 - (this.dashT >= 0 ? this.dashS * 0.18 : 0);
+    const hy = this.hipYaw;
     return {
-      pelvis: { y: -0.11 * A * c, z: 0.035 * A * sway },
-      torso: { x: lean, y: 0.2 * A * c, z: -0.035 * A * sway + turn },
+      pelvis: { y: -0.11 * A * c + hy, z: 0.035 * A * sway + side * 0.4 },
+      torso: { x: lean, y: 0.2 * A * c - hy, z: -0.035 * A * sway + side },
       head: { x: -lean * 0.75, y: -0.09 * A * c },
       thigh_L: L.thigh, shin_L: L.shin, foot_L: L.foot,
       thigh_R: Rr.thigh, shin_R: Rr.shin, foot_R: Rr.foot,
@@ -1495,7 +1550,8 @@ export class Pilot {
   private updateCamera(dt: number) {
     const s = input.state;
     // while aiming the right stick turns the suit, so the free look settles back
-    const freeLook = this.aiming ? 0 : 1;
+    const freeLook = this.aiming || this.landed ? 0 : 1;
+    this.camSide += ((this.landed ? 1 : 0) - this.camSide) * (1 - Math.exp(-dt * 3));
     this.lookYaw += ((s.rx * 2.2 * freeLook) - this.lookYaw) * (1 - Math.exp(-dt * 5));
     this.lookPitch += ((s.ry * 0.8 * freeLook) - this.lookPitch) * (1 - Math.exp(-dt * 5));
     const cam = this.camera;
@@ -1519,6 +1575,9 @@ export class Pilot {
       const yaw = this.yaw + this.lookYaw;
       const h = (real ? (this.landed ? 1.25 : 1.5 + (1 - this.tilt) * 0.5) : 2.2 + (1 - this.tilt) * 0.8) * sc - this.pitch * 2 + this.lookPitch * 5;
       const want = tmpV.set(this.pos.x - Math.sin(yaw) * dist * Math.cos(this.pitch * 0.6), this.pos.y + h, this.pos.z - Math.cos(yaw) * dist * Math.cos(this.pitch * 0.6));
+      // on foot the camera sits a little over the right shoulder, like a third-person shooter
+      const so = this.camSide * 0.7 * sc;
+      want.x -= Math.cos(yaw) * so; want.z += Math.sin(yaw) * so;
       const ground = Math.max(this.world.groundAt(want.x, want.z), 0) + 1.5;
       if (want.y < ground) want.y = ground;
       // carry the camera along with the suit's own movement so it never lags far behind at speed
@@ -1527,6 +1586,7 @@ export class Pilot {
       this.camPos.lerp(want, 1 - Math.exp(-dt * 6));
       cam.position.copy(this.camPos);
       const look = tmpV2.copy(this.pos).addScaledVector(fwd, 4 * sc);
+      look.x -= Math.cos(this.yaw) * this.camSide * 0.7 * sc; look.z += Math.sin(this.yaw) * this.camSide * 0.7 * sc;
       if (real) look.y += (this.landed ? 0.55 : 0.35) * sc;
       this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
       cam.up.set(0, 1, 0);
@@ -1551,7 +1611,8 @@ export class Pilot {
       this.shake -= dt * 1.5;
       cam.position.add(new THREE.Vector3((Math.random() - 0.5), (Math.random() - 0.5), (Math.random() - 0.5)).multiplyScalar(this.shake * 0.35));
     }
-    const fov = (62 + this.speed01 * 10 + (this.boosting ? 5 : 0)) * (1 - this.aimK) + 50 * this.aimK;
+    const gsp = this.landed ? Math.max(0, Math.min(1, (this.speed / this.scale - JOG_SPEED) / (SPRINT_SPEED - JOG_SPEED))) : 0;
+    const fov = (62 + this.speed01 * 10 + (this.boosting ? 5 : 0) + gsp * 9 + (this.dashT >= 0 ? 6 : 0)) * (1 - this.aimK) + 50 * this.aimK;
     cam.fov += (fov - cam.fov) * (1 - Math.exp(-dt * 4));
     // boost kick: a quick punch of the lens that settles back
     if (this.kickT > 0) cam.fov += Math.sin((1 - this.kickT / 0.5) * Math.PI) * 9 * dt * 8;
