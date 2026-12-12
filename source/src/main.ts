@@ -137,6 +137,12 @@ let jungle: Jungle | null = null;
 sfx.musicOn = store.get<boolean>('music', true);
 sfx.voicesOn = store.get<boolean>('voices', true);
 let skyId = store.get<SkyId>('sky', 'day');
+// Version 27: the sky picker sets the time of day; rain is weather that rolls in after 20 minutes in the world
+if (skyId === 'rain') { skyId = 'day'; store.set('sky', skyId); }
+const WEATHER_CYCLE = 20 * 60;
+let weatherT = 0, weatherWet = false, weatherBusy = false;
+/** the sky the flight world should show now: the picked time of day, or the storm in the wet part of the cycle */
+function flightSky(id?: MissionId): SkyId { return weatherWet && id !== 'train' ? 'rain' : skyId; }
 
 const PRESET_DEFAULT = PRESETS[0];
 let loadout: Loadout = { ...PRESET_DEFAULT.loadout, ...store.get<Partial<Loadout>>('loadout', {}) };
@@ -537,13 +543,16 @@ function openMissions() {
     items.push(c);
   }
   el('h3', '', 'SKY', missionsSheet);
-  const skyRow = el('div', 'skies', '', missionsSheet);
+  const skyRow = el('div', 'skies four', '', missionsSheet);
   const skyBtns: HTMLElement[] = [];
   for (const sk of SKIES) {
+    if (sk.id === 'rain') continue;
     const b = el('button', 'sky' + (sk.id === skyId ? ' on' : ''), `<span class="ic">${sk.icon}</span>${sk.name}`, skyRow);
-    b.onclick = () => { sfx.click(); skyId = sk.id; store.set('sky', skyId); ws.setSky(PRESET[skyId]); skyBtns.forEach((x, i) => x.classList.toggle('on', SKIES[i].id === skyId)); };
+    b.onclick = () => { sfx.click(); skyId = sk.id; store.set('sky', skyId); ws.setSky(PRESET[skyId]); skyBtns.forEach((x) => x.classList.toggle('on', x.dataset.sky === skyId)); };
+    b.dataset.sky = sk.id;
     skyBtns.push(b); items.push(b);
   }
+  el('div', 'skynote', '🌧️ Rain storms roll in after 20 minutes of flying, then clear up again', missionsSheet);
   el('h3', '', 'START', missionsSheet);
   const introRow = el('div', 'skies', '', missionsSheet);
   const introBtns: HTMLElement[] = [];
@@ -715,7 +724,7 @@ function openPauseAgain() {
   pauseMenu.onBack = () => closePause();
 }
 const lookLabel = () => 'LOOK: ' + (realLook ? 'REALISTIC' : 'COMIC');
-function setPicture(real: boolean) { realLook = real; document.body.classList.toggle('real', real); store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(skyId, true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
+function setPicture(real: boolean) { realLook = real; document.body.classList.toggle('real', real); store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(flightSky(missionId), true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
   if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: hold A to fly (let go to brake to a hover and land) · left stick steer · RT fire · hold LT to aim and lock on · LB boost · RB special (missiles when locked on, otherwise the big laser) · B dash and barrel roll · hold Y shield · right stick look · R3 camera. On the ground the left stick runs and strafes, the right stick turns and LB hovers on your boot jets to zoom along the ground.';
@@ -1398,6 +1407,30 @@ function ensureWorld() {
   }
 }
 
+/** Version 27: every 20 minutes of flying in the world the weather turns (dry -> rain storm -> dry ...) */
+function weatherStep(dt: number) {
+  if (missionId === 'train' || weatherBusy || walkin) return;
+  weatherT += dt;
+  const wet = Math.floor(weatherT / WEATHER_CYCLE) % 2 === 1;
+  if (wet !== weatherWet) weatherShift(wet);
+}
+function weatherShift(wet: boolean) {
+  weatherWet = wet; weatherBusy = true;
+  toast(wet ? '🌧️ STORM ROLLING IN' : '🌤️ THE RAIN HAS STOPPED', wet ? 'Rain and thunder!' : 'Blue skies again', wet ? 'It clears up in 20 minutes' : 'Next storm in 20 minutes');
+  if (wet) sfx.thunder(0.6);
+  whiteout.style.background = wet ? '#5d6878' : '#dfe9f2'; whiteout.style.transition = 'opacity 1.4s ease-in'; whiteout.style.opacity = '0.92';
+  setTimeout(() => {
+    if (world && screen !== 'lair') {
+      world.setSky(flightSky(missionId));
+      jungle?.setSun(world.env.sunDir);
+      sfx.setRain(world.env.p.rain);
+      const p = world.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : realLook ? '#3b4a2c' : '#3e5560');
+      if (wet) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 1500);
+    }
+    whiteout.style.transition = 'opacity 1.8s ease-out'; whiteout.style.opacity = '0';
+    setTimeout(() => { whiteout.style.background = ''; weatherBusy = false; }, 1900);
+  }, 1450);
+}
 function startFlight(id: MissionId, walk = false) {
   leaveLairUI();
   ensureWorld();
@@ -1410,7 +1443,7 @@ function startFlight(id: MissionId, walk = false) {
   dressLook(flightSuit);
   flightSuit.soot = ws.suit.soot;
   flightSuit.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.ShaderMaterial).isShaderMaterial) m.castShadow = true; });
-  world!.setSky(skyId);
+  world!.setSky(flightSky(id));
   jungle?.setSun(world!.env.sunDir);
   sfx.setRain(world!.env.p.rain);
   { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : realLook ? '#3b4a2c' : '#3e5560'); }
@@ -1695,7 +1728,7 @@ function step(dt: number) {
     if (screen === 'flight' || screen === 'results') {
       pilot.fire(screen === 'flight' && input.state.fire);
       pilot.update(dt, world.boxes);
-      if (screen === 'flight') doorStep(dt);
+      if (screen === 'flight') { doorStep(dt); weatherStep(dt); }
       { const fs = flightSuit!;
         if (screen === 'flight' && !pilot.landed) fs.soot = Math.min(1, fs.soot + dt * (0.003 + (pilot.boosting ? 0.014 : 0)));
         fs.wet += ((world.env.p.rain ? 1 : 0) - fs.wet) * (1 - Math.exp(-dt * (world.env.p.rain ? 0.25 : 0.05))); }
@@ -1814,7 +1847,7 @@ async function boot() {
   if (TEST) {
     (window as any).__sf = {
       get screen() { return screen; }, get pilot() { return pilot; }, get mission() { return mission; }, get loadout() { return loadout; },
-      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, get lair() { return lair; }, enterLair, startTraining, setTrainLevel, lairAct, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, get jungle() { return jungle; }, profile, photo,
+      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, get lair() { return lair; }, get weather() { return { t: weatherT, wet: weatherWet, sky: world?.env.id }; }, setWeatherT: (t: number) => { weatherT = t; }, enterLair, startTraining, setTrainLevel, lairAct, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, get jungle() { return jungle; }, profile, photo,
       renderer, post, get world() { return world; }, get fx() { return fx; }, sfx, Raycaster: THREE.Raycaster,
       /** jump the suit-up show to time t (game paused afterwards until unfreeze) */
       cineTo(t: number) {

@@ -11,6 +11,7 @@ import { sfx } from './audio';
 import { GAIT_STRIDE, smooth01 } from './flight';
 import { holoGridMaterial, holoSkin } from './holo';
 import { sentryModel } from './sentry';
+import { LairLife } from './lairlife';
 
 // Version 26: the Rocket Tower lair. Come in through the LAIR door on the tower's pad and you are inside a
 // walkable hideout as Ronnie (the suit waits in its bay): the Atrium with the holo mission table, the Machine
@@ -105,7 +106,7 @@ export class Lair {
   private camPitch = 0.18;
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
-  private obstacles: { x0: number; x1: number; z0: number; z1: number; round?: boolean }[] = [];
+  obstacles: { x0: number; x1: number; z0: number; z1: number; round?: boolean }[] = [];
   private spots: Spot[] = [];
   private t = 0;
   private modeT = 0;
@@ -128,6 +129,8 @@ export class Lair {
   private holo: THREE.Group;
   private deckMat = holoGridMaterial(2);
   private ctrlFloor: THREE.ShaderMaterial | null = null;
+  life!: LairLife;
+  private kidPrev = new THREE.Vector3();
   private skins: THREE.ShaderMaterial[] = [];
   private holoDrones: THREE.Object3D[] = [];
   private juke = 0;
@@ -326,6 +329,9 @@ export class Lair {
     }
     { const m = sign('POSTCARDS', 2.6, 0.5); m.position.set(-21.2, 4.1, -15.3); m.rotation.y = -Math.PI / 2; s.add(m); }
 
+    // Version 27: tech and robots everywhere (lairlife.ts)
+    this.life = new LairLife({ scene: s, statics, obstacles: this.obstacles, free: (x, z) => this.free(x, z), roomAt: (x, z) => this.roomAt(x, z) });
+    this.panelWalls(shell);
     mergeStatic(statics);
 
     // ---------------- the things to use (glowing rings on the floor)
@@ -438,7 +444,7 @@ export class Lair {
     }
     return null;
   }
-  private free(x: number, z: number) {
+  free(x: number, z: number) {
     if (!this.inRoomSpace(x, z, KID_R)) return false;
     for (const o of this.obstacles) {
       if (o.round) { const cx = (o.x0 + o.x1) / 2, cz = (o.z0 + o.z1) / 2, rr = (o.x1 - o.x0) / 2 + KID_R; if ((x - cx) ** 2 + (z - cz) ** 2 < rr * rr) return false; }
@@ -448,6 +454,41 @@ export class Lair {
     if (Math.hypot(x - this.bay.x, z - this.bay.z) < 0.55 * this.scale + KID_R) return false;
     return true;
   }
+  /** Version 27: sleek sci-fi panelling on the walls (seams, a darker lower band) and a panel grid on the ceilings */
+  private panelWalls(shell: THREE.Object3D) {
+    const done = new Set<THREE.Material>();
+    shell.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mat = m.material as THREE.MeshToonMaterial;
+      if (done.has(mat) || (mat.name !== 'L_wall' && mat.name !== 'L_ceiling')) return;
+      done.add(mat);
+      const wall = mat.name === 'L_wall';
+      mat.onBeforeCompile = (sh) => {
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+        sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
+          .replace('#include <color_fragment>', wall ? `#include <color_fragment>
+            {
+              float u = vWP.x + vWP.z;
+              float lx = abs(fract(u / 2.4 + 0.5) - 0.5) * 2.4;
+              float ly = abs(fract((vWP.y - 1.05) / 1.5 + 0.5) - 0.5) * 1.5;
+              float seam = 1.0 - smoothstep(0.012, 0.035, min(lx, ly));
+              diffuseColor.rgb *= 1.0 - 0.32 * seam;
+              float low = 1.0 - smoothstep(1.0, 1.04, vWP.y);
+              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.42, 0.47, 0.58), low);
+              diffuseColor.rgb *= 0.94 + 0.06 * fract(sin(floor(u / 2.4) * 12.9898 + floor((vWP.y - 1.05) / 1.5) * 78.233) * 43758.5);
+            }` : `#include <color_fragment>
+            {
+              float lx = abs(fract(vWP.x / 1.25 + 0.5) - 0.5) * 1.25, lz = abs(fract(vWP.z / 1.25 + 0.5) - 0.5) * 1.25;
+              diffuseColor.rgb *= 1.0 - 0.28 * (1.0 - smoothstep(0.01, 0.03, min(lx, lz)));
+            }`);
+      };
+      mat.customProgramCacheKey = () => (wall ? 'lair-wall-v27' : 'lair-ceil-v27');
+      mat.needsUpdate = true;
+    });
+  }
+
   roomAt(x: number, z: number) { for (const R of LAY.rooms) if (x >= R.x0 && x <= R.x1 && z >= R.z0 && z <= R.z1) return R; return null; }
 
   private wantCam(pos: THREE.Vector3, look: THREE.Vector3) {
@@ -477,6 +518,11 @@ export class Lair {
     this.holoDrones.forEach((d, i) => { d.position.x = -8 + i * 8 + Math.sin(this.t * 0.6 + i * 2) * 4; d.position.y = 4 + i + Math.sin(this.t * 1.3 + i) * 0.6; d.rotation.y = this.t * 0.5 + i; });
     for (const g of this.medalBoxes) for (const c of g.children) if (c.userData.spin) c.rotation.y += dt * 1.2;
     this.lifeUpdate(dt);
+    {
+      const moving = this.kidPrev.distanceToSquared(this.kidPos) > 1e-6; this.kidPrev.copy(this.kidPos);
+      this.life.update(dt, this.kidPos, moving, this.roomAt(this.kidPos.x, this.kidPos.z)?.id);
+      for (const a of this.arms) if (a.reaching && Math.random() < dt * 6) this.life.weld(a.tipWorld());
+    }
 
     if (this.mode === 'suitup' && this.walkin) {
       this.walkin.update(dt);
@@ -518,8 +564,12 @@ export class Lair {
       const room = this.roomAt(this.kidPos.x, this.kidPos.z);
       if (room && room.name !== this.roomName) { this.roomName = room.name; this.hint = ROOM_TIPS[room.id] || ''; this.idleT = 0; }
       if (this.near) this.hint = this.near.label;
+      else if (this.life.near(this.kidPos)) this.hint = 'A: play with SPROCKET the robot pup';
       else if (this.idleT > 8) this.hint = 'Walk to a glowing ring and press A to use it';
-      for (const a of acts) if ((a === 'ok' || a === 'rb') && this.near) { this.use(this.near); break; }
+      for (const a of acts) if (a === 'ok' || a === 'rb') {
+        if (this.near) { this.use(this.near); break; }
+        if (this.life.near(this.kidPos)) { const msg = this.life.dogTrick(); if (msg) this.hint = msg; break; }
+      }
       this.gait(dt, v);
       k.setPose(k.gaitPose(), 14);
     } else if (this.mode === 'sit') {
