@@ -160,6 +160,7 @@ const HERO_LAND: Pose = {
 /** special attacks every suit has: a homing-missile volley and the big chest laser (seconds) */
 export const MISSILE_CD = 4, MEGA_CD = 7;
 const MEGA_CHARGE = 0.35, MEGA_FIRE = 1.15, MEGA_LEN = 300;
+const AIR_DASH_SPEED = 80, AIR_DASH_TIME = 0.38;
 /** aim mode (Version 20): the wrist blasters' magazine, reload time, how many targets can be locked and how long a lock takes */
 export const MAG = 40;
 const RELOAD = 1.3, MAX_LOCK = 4, LOCK_TIME = 0.45;
@@ -226,7 +227,7 @@ export class Pilot {
   // ---- SHIELD (every suit): a blue half-dome held up in front that blocks and bounces sentry bolts
   shieldOn = false;
   shieldEnergy = 1;
-  private shieldLock = false;
+  private shieldLock = false; shieldHoldT = 0; private shieldWas = false;
   private dome: THREE.Mesh; private domeMat: THREE.ShaderMaterial;
   private domeK = 0; private domeR = 2.1;
   private aimDir = new THREE.Vector3(0, 0, 1);
@@ -1008,9 +1009,10 @@ export class Pilot {
       desired.x += -Math.cos(this.yaw) * s.lx * hs + Math.sin(this.yaw) * s.ly * hv;
       desired.z += Math.sin(this.yaw) * s.lx * hs + Math.cos(this.yaw) * s.ly * hv;
       if (s.boost && !this.boostWas && Math.abs(s.lx) > 0.3 && this.airDashCd <= 0 && this.boostTank > 0.1) {
-        this.airDashT = 0; this.airDashDir = Math.sign(s.lx); this.airDashCd = 0.45;
-        this.boostTank = Math.max(0, this.boostTank - 0.1);
-        sfx.whoosh(); sfx.hiss(0.25);
+        this.airDashT = 0; this.airDashDir = Math.sign(s.lx); this.airDashCd = 0.35;
+        this.boostTank = Math.max(0, this.boostTank - 0.08);
+        this.shake = Math.max(this.shake, 0.22);
+        sfx.whoosh(); sfx.hiss(0.25); sfx.clunk(0.7);
       }
     }
     this.boostWas = s.boost;
@@ -1030,8 +1032,11 @@ export class Pilot {
     }
     if (this.airDashT >= 0) {
       this.airDashT += dt;
-      const u = Math.min(1, this.airDashT / 0.32), side = (1 - u) * (1 - u) * 34 * this.scale * this.airDashDir;
-      this.vel.x += -Math.cos(this.yaw) * side * dt * 7; this.vel.z += Math.sin(this.yaw) * side * dt * 7;
+      // (Version 30.1) a hard jerk: the sideways speed snaps straight to the dash speed, then eases off (~15 m in 0.38 s)
+      const u = Math.min(1, this.airDashT / AIR_DASH_TIME), want = (1 - u) * AIR_DASH_SPEED * this.scale;
+      const rx = -Math.cos(this.yaw), rz = Math.sin(this.yaw);
+      const vs = (this.vel.x * rx + this.vel.z * rz) * this.airDashDir;
+      if (vs < want) { const add = (want - vs) * this.airDashDir; this.vel.x += rx * add; this.vel.z += rz * add; }
       if (u >= 1 || !aimAir) this.airDashT = -1;
     }
     this.pos.addScaledVector(this.vel, dt);
@@ -1103,7 +1108,7 @@ export class Pilot {
     // --- body orientation
     const flyAmt = this.landed ? 0 : Math.min(1, Math.max(0, (this.speed - 4) / 10));
     this.tilt += (flyAmt - this.tilt) * (1 - Math.exp(-dt * (this.landed ? 8 : 5)));
-    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : -s.lx * (aimAir && s.boost ? 0.45 : 0.25) - (this.airDashT >= 0 ? this.airDashDir * 0.35 : 0);
+    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : -s.lx * (aimAir && s.boost ? 0.45 : 0.25) - (this.airDashT >= 0 ? this.airDashDir * 0.6 * (1 - this.airDashT / AIR_DASH_TIME) : 0);
     this.bank += (bankTarget - this.bank) * (1 - Math.exp(-dt * 5));
     const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.landed ? this.skateK * 0.2 * Math.min(1, Math.max(0, this.walkV) / (SKATE_SPEED * this.scale)) : this.speed * 0.02);
     const q = this.suit.root.quaternion;
@@ -1597,17 +1602,24 @@ export class Pilot {
     void dt;
   }
 
-  /** hold SHIELD: the dome comes up in front; it runs on its own energy and needs a moment to recharge */
+  /** press SHIELD: the dome comes up in front for 10 seconds, then needs a few seconds to recharge */
   private shieldStep(dt: number) {
+    // (Version 30.1) one press puts the shield up for 10 seconds (12 with the shield gadget); then it recharges
     const want = input.state.shield;
     const big = this.gadget === 'shield';
-    if (this.shieldEnergy <= 0.02) this.shieldLock = true;
-    if (this.shieldLock && this.shieldEnergy > 0.35) this.shieldLock = false;
-    const on = want && !this.shieldLock;
+    const dur = big ? 12 : 10;
+    if (want && !this.shieldWas && this.shieldHoldT <= 0 && !this.shieldLock) this.shieldHoldT = dur;
+    this.shieldWas = want;
+    if (this.shieldHoldT > 0) {
+      this.shieldHoldT -= dt;
+      if (this.shieldHoldT <= 0) { this.shieldHoldT = 0; this.shieldLock = true; }
+    }
+    if (this.shieldLock && this.shieldEnergy >= 1) this.shieldLock = false;
+    const on = this.shieldHoldT > 0;
     if (on && !this.shieldOn) { sfx.chime([523, 784, 1046], 0.025, 0.09); sfx.powerHum(0.4); }
     if (!on && this.shieldOn) sfx.chime([784, 523], 0.03, 0.06);
     this.shieldOn = on;
-    this.shieldEnergy = on ? Math.max(0, this.shieldEnergy - dt / (big ? 9 : 6)) : Math.min(1, this.shieldEnergy + dt / (big ? 2.5 : 3.5));
+    this.shieldEnergy = on ? this.shieldHoldT / dur : Math.min(1, this.shieldEnergy + dt / (big ? 3.5 : 5));
     this.domeK += ((on ? 1 : 0) - this.domeK) * (1 - Math.exp(-dt * (on ? 14 : 8)));
     // it faces where you are aiming: the camera in the helmet view, the suit's heading otherwise
     const aim = this.cam === 'helmet' ? this.camera.getWorldDirection(tmpV) : this.forward(tmpV);
@@ -1643,7 +1655,6 @@ export class Pilot {
     this.wfx.flash(hp, '#9ff8ff', 1.8 * this.scale, 0.08, 0.9);
     this.wfx.sparks.burst(hp, 10, 12 * this.scale, new THREE.Color('#9ff8ff'), 0.3 * this.scale, 0.3, 4);
     sfx.zap(); sfx.chime([1568 + Math.random() * 200], 0, 0.07);
-    this.shieldEnergy = Math.max(0, this.shieldEnergy - 0.04);
     this.shake = Math.max(this.shake, 0.08);
     return n;
   }
@@ -1730,7 +1741,7 @@ export class Pilot {
       cam.position.add(new THREE.Vector3((Math.random() - 0.5), (Math.random() - 0.5), (Math.random() - 0.5)).multiplyScalar(this.shake * 0.35));
     }
     const gsp = this.landed ? Math.max(0, Math.min(1, (this.speed / this.scale - JOG_SPEED) / (SPRINT_SPEED - JOG_SPEED))) : 0;
-    const fov = (62 + this.speed01 * 10 + (this.boosting ? 5 : 0) + gsp * 9 + (this.dashT >= 0 ? 6 : 0)) * (1 - this.aimK) + 50 * this.aimK;
+    const fov = (62 + this.speed01 * 10 + (this.boosting ? 5 : 0) + gsp * 9 + (this.dashT >= 0 ? 6 : 0)) * (1 - this.aimK) + (50 + (this.airDashT >= 0 ? 9 * (1 - this.airDashT / AIR_DASH_TIME) : 0)) * this.aimK;
     cam.fov += (fov - cam.fov) * (1 - Math.exp(-dt * 4));
     // boost kick: a quick punch of the lens that settles back
     if (this.kickT > 0) cam.fov += Math.sin((1 - this.kickT / 0.5) * Math.PI) * 9 * dt * 8;
