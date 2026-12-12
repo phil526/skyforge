@@ -29,19 +29,27 @@ if (await p.evaluate(() => !!window.__sf.walkin)) {
   console.log('B skips the walk-in', await p.evaluate(() => !window.__sf.walkin));
 } else { await press(0); console.log('A skips the show'); }
 await p.waitForFunction(() => window.__sf.screen === 'flight', null, { timeout: 20000 });
-await p.evaluate(() => { window.__pad.buttons[7].pressed = true; window.__pad.buttons[7].value = 1; window.__pad.axes[0] = 0.5; });
-await p.waitForTimeout(2500);
+// Version 21 simple layout: A = fly (hold), RT = fire, LB = boost, RB = special. Flight runs in sim time (swiftshader is slow).
+const hold = (i, on) => p.evaluate(([i, on]) => { window.__pad.buttons[i].pressed = on; window.__pad.buttons[i].value = on ? 1 : 0; }, [i, on]);
+const sim = (secs) => p.evaluate((secs) => window.__sf.sim(secs), secs);
+const tap = async (i) => { await hold(i, true); await sim(0.07); await hold(i, false); await sim(0.07); };
+await hold(0, true); await p.evaluate(() => { window.__pad.axes[0] = 0.3; }); await sim(3);
 const sp = await p.evaluate(() => window.__sf.pilot.speed);
-await press(2, 300);
+await hold(7, true); await sim(0.5); await hold(7, false);
 await p.screenshot({ path: '/tmp/claude-0/shots/pad-flight.png' });
-console.log('flying speed', sp.toFixed(1), 'shots', await p.evaluate(() => window.__sf.pilot.shots.length + window.__sf.pilot.targets.filter(t=>!t.alive).length));
-// specials: B barrel roll (steering right), LB homing missiles, RB big laser
-await p.evaluate(() => { window.__pad.axes[0] = 0.6; });
-await press(1, 60); const rolled = await p.evaluate(() => window.__sf.pilot.rolling);
-await press(4); const missiles = await p.evaluate(() => window.__sf.pilot.missileReady < 1);
-await press(5); const laser = await p.evaluate(() => window.__sf.pilot.megaReady < 1);
-console.log('pad B roll', rolled, '| LB missiles', missiles, '| RB big laser', laser, '| still flying', (await S()).screen);
-await p.waitForTimeout(1500);
+console.log('A flies: speed', sp.toFixed(1), '| RT fires: shots', await p.evaluate(() => window.__sf.pilot.shots.length + window.__sf.pilot.targets.filter(t=>!t.alive).length));
+await tap(1); const rolled = await p.evaluate(() => window.__sf.pilot.rolling);
+await sim(0.8);
+await hold(4, true); await sim(0.6); const boosted = await p.evaluate(() => [window.__sf.pilot.boosting, window.__sf.pilot.boostTank < 1]); await hold(4, false); await sim(0.3);
+await tap(5); const sp1 = await p.evaluate(() => [window.__sf.pilot.missileReady < 1, window.__sf.pilot.megaReady < 1]);
+await tap(5); const sp2 = await p.evaluate(() => [window.__sf.pilot.missileReady < 1, window.__sf.pilot.megaReady < 1]);
+console.log('B roll', rolled, '| LB boost [on, used]', boosted, '| RB special [missiles, laser]', sp1, '-> again', sp2, '| screen', (await S()).screen);
+// let go of A: the suit brakes to a hover, holds a moment, then comes down and lands
+await hold(0, false); await p.evaluate(() => { window.__pad.axes[0] = 0; });
+const y0 = await p.evaluate(() => window.__sf.pilot.pos.y);
+await sim(0.6); const r1 = await p.evaluate(() => [window.__sf.pilot.speed.toFixed(1), window.__sf.pilot.pos.y]);
+await sim(6); const r2 = await p.evaluate(() => [window.__sf.pilot.speed.toFixed(1), window.__sf.pilot.landed]);
+console.log('let go of A: after 0.6 s speed', r1[0], 'height change', (r1[1] - y0).toFixed(1), '| after 6.6 s speed', r2[0], 'landed', r2[1]);
 await press(9); console.log('start -> pause', await S());
 await p.screenshot({ path: '/tmp/claude-0/shots/pad-pause.png' });
 await press(13); await press(13); await press(13); await press(0); console.log('back to workshop', await S());

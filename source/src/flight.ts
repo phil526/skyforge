@@ -173,6 +173,7 @@ export class Pilot {
   private boostEmpty = false;
   /** barrel roll: time into the roll (<0 = not rolling), direction (+1 right, -1 left) */
   private missileCd = 0; private megaCd = 0; private megaT = -1;
+  private flyHeld = false; private hoverT = 0;
   private volley: { t: number; dir: THREE.Vector3; target?: Target; side: number; point?: THREE.Vector3 }[] = [];
   // ---- aim mode: over-the-shoulder camera, crosshair, ammo, lock-on
   aiming = false; aimK = 0; aimPitch = 0;
@@ -687,6 +688,16 @@ export class Pilot {
   get missileReady() { return 1 - Math.max(0, this.missileCd) / MISSILE_CD; }
   get megaReady() { return this.megaT >= 0 ? 0 : 1 - Math.max(0, this.megaCd) / MEGA_CD; }
 
+  /** SPECIAL (one button): homing missiles when something is locked on or in front, otherwise the big laser */
+  special() {
+    const locked = this.locks.some((l) => l.on);
+    const ahead = locked || (this.aimK <= 0.5 && this.pickTarget(this.pos, this.shotDir(), 1, 0.9, 240).length > 0);
+    if (ahead && this.homingMissiles()) return true;
+    if (this.bigLaser()) return true;
+    return this.homingMissiles();
+  }
+  get specialReady() { return Math.max(this.missileReady, this.megaReady); }
+
   /** Homing-missile volley: six missiles that lock on to the targets ahead (fly on and pop if none). */
   homingMissiles() {
     if (this.missileCd > 0) return false;
@@ -871,10 +882,15 @@ export class Pilot {
     let target = thrust * P.topSpeed * (this.boosting ? P.boostMult : 1);
     target = Math.min(target, this.speedCap);
     // aiming in the air stops the suit like STOP does and holds it in a hover
-    const braking = (s.brake > 0.1 || aimAir) && !this.landed;
+    // letting go of FLY in the air brakes the suit to a hover for a moment, then it comes down to land
+    const letGo = s.thrust < 0.1 && !this.boosting && !this.landed && this.liftT <= 0;
+    if (letGo && this.flyHeld) this.hoverT = 0.7;
+    this.flyHeld = s.thrust >= 0.1;
+    if (!letGo) this.hoverT = 0; else if (this.speed < 9) this.hoverT -= dt;
+    const braking = (s.brake > 0.1 || aimAir || letGo) && !this.landed;
     if (braking) target = 0;
     // STOP is a hard air-brake: full speed to a hover in about half a second
-    const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (braking ? 90 + 260 * Math.max(s.brake, aimAir ? 0.5 : 0) : 14);
+    const rate = target > this.speed ? P.accel * (this.boosting ? 2.2 : 1) : (braking ? (letGo && !aimAir && s.brake < 0.1 ? 100 : 90 + 260 * Math.max(s.brake, aimAir ? 0.5 : 0)) : 14);
     if (!this.landed) this.speed += Math.sign(target - this.speed) * Math.min(Math.abs(target - this.speed), rate * dt);
     if (braking && !this.braked && this.speed > 18) {
       // air-brake kick: a jolt, a hiss and puffs of air thrown out in front
@@ -926,7 +942,7 @@ export class Pilot {
       const gH = this.world.groundAt(this.pos.x, this.pos.z);
       const solid = gH > 0.3 || this.onRoof;
       const alt = this.pos.y - Math.max(gH, 0) - 1.05 * sc;
-      const down = !aimAir && this.liftT <= 0 && s.ly <= 0.1 && (s.brake > 0.1 || s.thrust < 0.1);
+      const down = !aimAir && this.liftT <= 0 && this.hoverT <= 0 && s.ly <= 0.1 && (s.brake > 0.1 || s.thrust < 0.1);
       if (down) {
         if (!this.descending) this.dropTop = alt;
         this.descending = true;
@@ -1013,10 +1029,19 @@ export class Pilot {
     }
     if (this.pos.y > 950) this.pos.y = 950;
     const r = Math.hypot(this.pos.x, this.pos.z);
-    if (r > 860) {
-      const back = Math.atan2(-this.pos.x, -this.pos.z);
-      let d = back - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    const steerTo = (tx: number, tz: number) => {
+      let d = Math.atan2(tx - this.pos.x, tz - this.pos.z) - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
       this.yaw += d * dt * 1.5;
+    };
+    if (this.pos.z > 480) {
+      // north: the islands' circle opens out into the Jungle Valley mainland
+      const sm = (u: number) => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); };
+      const lim = Math.max(Math.sqrt(Math.max(0, 900 * 900 - this.pos.z * this.pos.z)), 830 * sm((this.pos.z - 480) / 300));
+      if (Math.abs(this.pos.x) > lim - 40 || this.pos.z > 2270) steerTo(0, Math.min(this.pos.z, 1500));
+      if (Math.abs(this.pos.x) > lim) this.pos.x = Math.sign(this.pos.x) * lim;
+      if (this.pos.z > 2320) this.pos.z = 2320;
+    } else if (r > 860) {
+      steerTo(0, 0);
       if (r > 900) this.pos.multiplyScalar(900 / r);
     }
     this.rams();
