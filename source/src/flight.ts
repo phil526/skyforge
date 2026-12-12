@@ -160,7 +160,7 @@ const HERO_LAND: Pose = {
 /** special attacks every suit has: a homing-missile volley and the big chest laser (seconds) */
 export const MISSILE_CD = 4, MEGA_CD = 7;
 const MEGA_CHARGE = 0.35, MEGA_FIRE = 1.15, MEGA_LEN = 300;
-const AIR_DASH_SPEED = 80, AIR_DASH_TIME = 0.38;
+const AIR_DASH_SPEED = 110, AIR_DASH_TIME = 0.4;
 /** aim mode (Version 20): the wrist blasters' magazine, reload time, how many targets can be locked and how long a lock takes */
 export const MAG = 40;
 const RELOAD = 1.3, MAX_LOCK = 4, LOCK_TIME = 0.45;
@@ -195,7 +195,7 @@ export class Pilot {
   private mega: THREE.Group | null = null; private megaGlow: THREE.Mesh | null = null;
   private rollT = -1; private rollDir = 1; private rollCd = 0; private lastSide = 1; rollA = 0;
   /** Version 30: aiming in the air, BOOST with the stick left or right dashes sideways (then strafes fast while held) */
-  airDashT = -1; private airDashDir = 0; private airDashCd = 0; private boostWas = false; assistW = 0;
+  airDashT = -1; private airDashDir = 0; private airDashCd = 0; private dashSideWas = 0; private boostWas = false; assistW = 0;
   landed = false;
   /** rising air and other pushes from the world (m/s), set each frame by the flight fun */
   wind = new THREE.Vector3();
@@ -1005,19 +1005,23 @@ export class Pilot {
     if (aimAir) {
       // hovering while aiming: the left stick slides the suit around (strafe), BOOST moves quicker and rises
       // (Version 30) BOOST makes the sideways slide much quicker, and pressing it with the stick to one side dashes that way
-      const hv = (s.boost ? 15 : 8.5) * sc, hs = (s.boost ? 24 : 8.5) * sc;
+      // (Version 32) the boosted sideways slide is much stronger (48 m/s) and a fresh dash fires every time the stick
+      // is pushed to a side (or flipped) while BOOST is held, so you can dart left and right
+      const hv = (s.boost ? 15 : 8.5) * sc, hs = (s.boost ? 48 : 8.5) * sc;
       desired.x += -Math.cos(this.yaw) * s.lx * hs + Math.sin(this.yaw) * s.ly * hv;
       desired.z += Math.sin(this.yaw) * s.lx * hs + Math.cos(this.yaw) * s.ly * hv;
-      if (s.boost && !this.boostWas && Math.abs(s.lx) > 0.3 && this.airDashCd <= 0 && this.boostTank > 0.1) {
-        this.airDashT = 0; this.airDashDir = Math.sign(s.lx); this.airDashCd = 0.35;
+      const sideNow = Math.abs(s.lx) > 0.45 ? Math.sign(s.lx) : 0;
+      if (s.boost && sideNow !== 0 && (!this.boostWas || sideNow !== this.dashSideWas) && this.airDashCd <= 0 && this.boostTank > 0.1) {
+        this.airDashT = 0; this.airDashDir = sideNow; this.airDashCd = 0.28;
         this.boostTank = Math.max(0, this.boostTank - 0.08);
         this.shake = Math.max(this.shake, 0.22);
         sfx.whoosh(); sfx.hiss(0.25); sfx.clunk(0.7);
       }
     }
     this.boostWas = s.boost;
+    this.dashSideWas = Math.abs(s.lx) > 0.45 ? Math.sign(s.lx) : Math.abs(s.lx) < 0.25 ? 0 : this.dashSideWas;
     this.airDashCd -= dt;
-    this.vel.lerp(desired, 1 - Math.exp(-dt * (s.brake > 0.1 ? 16 : this.descending ? 11 : 6)));
+    this.vel.lerp(desired, 1 - Math.exp(-dt * (s.brake > 0.1 ? 16 : this.descending ? 11 : aimAir && s.boost ? 14 : 6)));
     // barrel roll: a quick sideways dodge while the suit spins once around
     if (Math.abs(s.lx) > 0.2) this.lastSide = Math.sign(s.lx);
     this.rollCd -= dt;
@@ -1108,7 +1112,10 @@ export class Pilot {
     // --- body orientation
     const flyAmt = this.landed ? 0 : Math.min(1, Math.max(0, (this.speed - 4) / 10));
     this.tilt += (flyAmt - this.tilt) * (1 - Math.exp(-dt * (this.landed ? 8 : 5)));
-    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : -s.lx * (aimAir && s.boost ? 0.45 : 0.25) - (this.airDashT >= 0 ? this.airDashDir * 0.6 * (1 - this.airDashT / AIR_DASH_TIME) : 0);
+    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : aimAir
+      // (Version 32) while aiming the suit leans INTO the strafe (positive bank tips the head toward screen-right)
+      ? s.lx * (s.boost ? 0.55 : 0.3) + (this.airDashT >= 0 ? this.airDashDir * 0.75 * (1 - this.airDashT / AIR_DASH_TIME) : 0)
+      : -s.lx * 0.25;
     this.bank += (bankTarget - this.bank) * (1 - Math.exp(-dt * 5));
     const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.landed ? this.skateK * 0.2 * Math.min(1, Math.max(0, this.walkV) / (SKATE_SPEED * this.scale)) : this.speed * 0.02);
     const q = this.suit.root.quaternion;

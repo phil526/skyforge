@@ -374,9 +374,11 @@ export class WalkIn {
         if (key.startsWith('pack')) {
           // the two back shells lift up and spread, hinged along their top front edge (the clip's big moment)
           kind = 'pack';
-          piv.set(side > 0 ? b.min.x : b.max.x, b.max.y, b.max.z);
-          openQ.setFromAxisAngle(Z, -side * 0.75).multiply(new THREE.Quaternion().setFromAxisAngle(X, 0.45));
-          pop.set(side * 0.08, 0.16, -0.2);
+          // (Version 32) hinged on the OUTER top edge and swung right out to the sides like wings, so the rocket pods
+          // sit beside his shoulders and never hang in front of Ronnie's face as he steps in
+          piv.set(side > 0 ? b.max.x : b.min.x, b.max.y, b.max.z);
+          openQ.setFromAxisAngle(Z, side * 1.45).multiply(new THREE.Quaternion().setFromAxisAngle(X, 0.3));
+          pop.set(side * 0.14, 0.1, -0.08);
         } else if (key === 'back' && g === 'head') {
           kind = 'hatch';
           piv.set(c.x, b.max.y, b.max.z);
