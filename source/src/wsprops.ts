@@ -3,6 +3,7 @@ import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import glbB64 from '../assets/models/q/workshop_props.glb';
 import lairB64 from '../assets/models/q/lair_props.glb';
+import lairTechB64 from '../assets/models/q/lair_tech.glb';
 
 // Workshop models built in Blender (tools/blender/workshop_props.py): hangar shell, suit rig, doors,
 // robot arm pieces, Rivet, drones, crane, benches, tool chests, welder, screens, racks, feeders,
@@ -15,7 +16,7 @@ export const wsToonG = (() => {
   const t = new THREE.DataTexture(d, 3, 1, THREE.RGBAFormat); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
 })();
 
-const GLOW: Record<string, number> = { glow: 3, lamp: 2.4, red_l: 5, green_l: 3, amber_l: 3.5, win: 1.5 };
+const GLOW: Record<string, number> = { glow: 3, lamp: 2.4, red_l: 5, green_l: 3, amber_l: 3.5, win: 1.5, core: 4, magenta_l: 4 };
 
 const props = new Map<string, THREE.Object3D>();
 const mats = new Map<string, THREE.Material>();
@@ -49,7 +50,7 @@ function convert(src: THREE.MeshStandardMaterial): THREE.Material {
 
 export async function loadWorkshopProps() {
   if (props.size) return;
-  for (const b64 of [glbB64, lairB64]) await loadGlb(b64 as unknown as string);
+  for (const b64 of [glbB64, lairB64, lairTechB64]) await loadGlb(b64 as unknown as string);
 }
 async function loadGlb(b64: string) {
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(b64), '');
