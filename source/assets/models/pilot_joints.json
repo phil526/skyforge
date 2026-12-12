@@ -1,0 +1,106 @@
+{
+ "pelvis": {
+  "pos": [
+   0.0,
+   0.74,
+   -0.0
+  ],
+  "parent": null
+ },
+ "torso": {
+  "pos": [
+   0.0,
+   0.814,
+   -0.0
+  ],
+  "parent": "pelvis"
+ },
+ "head": {
+  "pos": [
+   0.0,
+   1.2284,
+   -0.0
+  ],
+  "parent": "torso"
+ },
+ "upperarm_L": {
+  "pos": [
+   0.1628,
+   1.147,
+   -0.0
+  ],
+  "parent": "torso"
+ },
+ "forearm_L": {
+  "pos": [
+   0.185,
+   0.925,
+   -0.0
+  ],
+  "parent": "upperarm_L"
+ },
+ "upperarm_R": {
+  "pos": [
+   -0.1628,
+   1.147,
+   -0.0
+  ],
+  "parent": "torso"
+ },
+ "forearm_R": {
+  "pos": [
+   -0.185,
+   0.925,
+   -0.0
+  ],
+  "parent": "upperarm_R"
+ },
+ "thigh_L": {
+  "pos": [
+   0.074,
+   0.7252,
+   -0.0
+  ],
+  "parent": "pelvis"
+ },
+ "shin_L": {
+  "pos": [
+   0.0777,
+   0.4144,
+   -0.0
+  ],
+  "parent": "thigh_L"
+ },
+ "foot_L": {
+  "pos": [
+   0.0814,
+   0.0962,
+   -0.0
+  ],
+  "parent": "shin_L"
+ },
+ "thigh_R": {
+  "pos": [
+   -0.074,
+   0.7252,
+   -0.0
+  ],
+  "parent": "pelvis"
+ },
+ "shin_R": {
+  "pos": [
+   -0.0777,
+   0.4144,
+   -0.0
+  ],
+  "parent": "thigh_R"
+ },
+ "foot_R": {
+  "pos": [
+   -0.0814,
+   0.0962,
+   -0.0
+  ],
+  "parent": "shin_R"
+ }
+}

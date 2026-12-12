@@ -59,7 +59,7 @@ function addOutlineNormals(g: THREE.BufferGeometry) {
 
 // ------------------------------------------------------------------ materials
 let gradientMap: THREE.DataTexture | null = null;
-function toonGradient() {
+export function toonGradient() {
   if (gradientMap) return gradientMap;
   const d = new Uint8Array([90, 90, 90, 255, 175, 175, 175, 255, 255, 255, 255, 255]);
   gradientMap = new THREE.DataTexture(d, 3, 1, THREE.RGBAFormat);
@@ -82,6 +82,8 @@ export interface SuitMats {
   dark: THREE.MeshToonMaterial; glow: THREE.MeshBasicMaterial; visor: THREE.MeshBasicMaterial; outline: THREE.ShaderMaterial;
 }
 
+/** Version 17: realistic look (smooth light, no ink outlines) or the comic look */
+export const suitLook = { real: true };
 /** shared clock for suit shaders (visor glint, flame flicker) */
 export const suitTime = { value: 0 };
 /** glow colours are pushed above 1.0 so the bloom pass makes them shine */
@@ -808,6 +810,7 @@ export class Suit {
       if (!w.glowSet && u > 0.45) { w.glowSet = true; this.setPaint(w.id, true); }
       if (u >= 1) { this.sweep = null; this.sweepY.value = -1e4; }
     }
+    this.mats.outline.visible = !suitLook.real;
     // pose blending
     const k = 1 - Math.exp(-dt * this.poseRate);
     for (const [name, j] of Object.entries(this.joints)) {

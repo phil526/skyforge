@@ -34,7 +34,7 @@ export function makeFx(): PostFx {
 const FS = `
 uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 res; uniform float px; uniform float cNear; uniform float cFar;
 uniform float time; uniform float ink; uniform float halftone; uniform float speed; uniform float mist; uniform vec3 mistCol;
-uniform float dof; uniform float focus;
+uniform float dof; uniform float focus; uniform float real;
 uniform vec4 heat[4]; uniform vec3 sunUv; uniform vec3 sunCol; uniform float flash; uniform float vignette; uniform float dpr;
 varying vec2 vUv;
 float hash(float n){ return fract(sin(n) * 43758.5453); }
@@ -121,16 +121,25 @@ void main(){
     vec2 sd = (vUv - sunUv.xy) * vec2(aspect, 1.0);
     float g = exp(-length(sd) * 7.0) * 0.3 + exp(-abs(sd.y) * 140.0) * exp(-abs(sd.x) * 2.6) * 0.3;
     vec2 axis = vec2(0.5) - sunUv.xy;
+    // god rays: light shafts streaming out from the sun where the sky shows between things
+    if (real > 0.5) {
+      vec2 st = (sunUv.xy - vUv) / 28.0;
+      vec2 sp = vUv; float acc = 0.0, wgt = 1.0;
+      for (int k = 0; k < 28; k++) { sp += st; acc += step(0.99999, texture2D(tDepth, clamp(sp, 0.001, 0.999)).r) * wgt; wgt *= 0.95; }
+      float shafts = acc / 15.0 * exp(-length(sd) * 1.6);
+      c += sunCol * shafts * 0.16 * sunUv.z;
+    }
     for (int k = 1; k <= 3; k++) {
+      if (real > 0.5) break;
       vec2 gp = sunUv.xy + axis * (0.55 * float(k) + 0.2);
       float gd = length((vUv - gp) * vec2(aspect, 1.0));
       float gr = 0.02 + float(k) * 0.018;
       g += smoothstep(gr, gr - 0.012, gd) * 0.035 + (smoothstep(gr + 0.004, gr, gd) - smoothstep(gr, gr - 0.004, gd)) * 0.06;
     }
-    c += sunCol * g * sunUv.z * occ;
+    c += sunCol * g * sunUv.z * occ * (real > 0.5 ? 0.55 : 1.0);
   }
   // speed lines: each angle slot has a fixed streak that slides outward (no strobing)
-  if (speed > 0.05) {
+  if (speed > 0.05 && real < 0.5) {
     float a = atan(q.y, q.x) / 6.2832 + 0.5;
     float slot = floor(a * 70.0);
     float on = step(1.0 - 0.35 * speed, hash(slot * 7.13));
@@ -147,16 +156,30 @@ void main(){
     c = mix(c, mistCol, clamp(m, 0.0, 1.0));
   }
   c *= 1.0 - vignette * smoothstep(0.45, 1.05, rr) * 0.45;
-  // soft shoulder so bright whites roll off instead of clipping hard
   c = max(c, 0.0);
-  vec3 hi = 0.82 + 0.18 * (1.0 - exp(-(c - 0.82) * 4.0));
-  c = mix(c, hi, step(0.82, c));
+  if (real > 0.5) {
+    // filmic: ACES curve, a touch of contrast, cool shadows and warm highlights, fine grain
+    vec3 x = c * 0.84;
+    c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    c = c * c * (3.0 - 2.0 * c) * 0.35 + c * 0.65;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(c, c * vec3(0.93, 1.0, 1.07), (1.0 - smoothstep(0.0, 0.45, lum)) * 0.5);
+    c = mix(c, c * vec3(1.05, 1.0, 0.94), smoothstep(0.55, 1.0, lum) * 0.5);
+    c = mix(vec3(lum), c, 1.18);
+    c += (hash2(gl_FragCoord.xy + fract(time) * 91.0) - 0.5) * 0.018;
+  } else {
+    // soft shoulder so bright whites roll off instead of clipping hard
+    vec3 hi = 0.82 + 0.18 * (1.0 - exp(-(c - 0.82) * 4.0));
+    c = mix(c, hi, step(0.82, c));
+  }
   c = mix(c, vec3(1.0), flash);
   gl_FragColor = vec4(toSRGB(c), 1.0);
 }`;
 
 export class Post {
   enabled = true;
+  /** realistic look (filmic tone, god rays, no ink/halftone/speed lines) */
+  real = true;
   private rt: THREE.WebGLRenderTarget;
   private bloom: UnrealBloomPass;
   private quad: FullScreenQuad;
@@ -181,7 +204,7 @@ export class Post {
         tColor: { value: this.rt.texture }, tDepth: { value: this.rt.depthTexture }, res: { value: new THREE.Vector2(1, 1) }, px: { value: 1.2 }, dpr: { value: 1 },
         cNear: { value: 0.3 }, cFar: { value: 4000 }, time: { value: 0 }, ink: { value: 1 }, halftone: { value: 1 }, speed: { value: 0 }, mist: { value: 0 },
         mistCol: { value: new THREE.Color('#fff') }, heat: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) }, sunUv: { value: new THREE.Vector3() },
-        sunCol: { value: new THREE.Color() }, flash: { value: 0 }, vignette: { value: 0.6 }, dof: { value: 0 }, focus: { value: 5 },
+        sunCol: { value: new THREE.Color() }, flash: { value: 0 }, vignette: { value: 0.6 }, dof: { value: 0 }, focus: { value: 5 }, real: { value: 1 },
       },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: FS, depthTest: false, depthWrite: false,
@@ -208,12 +231,13 @@ export class Post {
     r.setRenderTarget(this.rt);
     r.clear();
     r.render(scene, cam);
-    this.bloom.strength = fx.bloom;
+    this.bloom.strength = fx.bloom * (this.real ? 0.6 : 1);
     this.bloom.threshold = fx.bloomT;
     this.bloom.render(r, null as unknown as THREE.WebGLRenderTarget, this.rt, dt, false);
     const u = this.mat.uniforms;
     u.cNear.value = cam.near; u.cFar.value = cam.far; u.time.value = this.t;
-    u.ink.value = fx.ink; u.halftone.value = fx.halftone; u.speed.value = fx.speed; u.mist.value = fx.mist;
+    u.real.value = this.real ? 1 : 0;
+    u.ink.value = this.real ? 0 : fx.ink; u.halftone.value = this.real ? 0 : fx.halftone; u.speed.value = fx.speed; u.mist.value = fx.mist;
     (u.mistCol.value as THREE.Color).copy(fx.mistCol);
     for (let i = 0; i < 4; i++) (u.heat.value as THREE.Vector4[])[i].copy(fx.heat[i]);
     u.flash.value = fx.flash; u.vignette.value = fx.vignette; u.dof.value = fx.dof; u.focus.value = fx.focus;

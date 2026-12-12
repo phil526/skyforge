@@ -22,7 +22,12 @@ await press(0); console.log('A -> missions', await S());
 await press(13); await press(15); await press(15); await press(0);
 console.log('sky picked with pad:', await p.evaluate(() => localStorage.getItem('skyforge.sky')));
 await press(12); await press(0); console.log('pick range', await S());
-await p.waitForTimeout(1500); await press(0); console.log('A skips the show');
+await p.waitForTimeout(1500);
+if (await p.evaluate(() => !!window.__sf.walkin)) {
+  // Version 17: missions start with Ronnie walking to the suit; B skips it
+  await press(1); await p.waitForTimeout(400);
+  console.log('B skips the walk-in', await p.evaluate(() => !window.__sf.walkin));
+} else { await press(0); console.log('A skips the show'); }
 await p.waitForFunction(() => window.__sf.screen === 'flight', null, { timeout: 20000 });
 await p.evaluate(() => { window.__pad.buttons[7].pressed = true; window.__pad.buttons[7].value = 1; window.__pad.axes[0] = 0.5; });
 await p.waitForTimeout(2500);
