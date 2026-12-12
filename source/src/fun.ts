@@ -181,7 +181,7 @@ export class Fun {
     for (let i = 0; i < 2; i++) { const tr = new SkyTrail(80, 0.35 * pilot.scale, 4.2); this.trails.push(tr); this.group.add(tr.mesh); }
     // ---- the tallest city tower (for the challenge)
     for (const b of world.boxes) {
-      if (cityDist((b.min.x + b.max.x) / 2, (b.min.z + b.max.z) / 2) > 260) continue;
+      if (cityDist((b.min.x + b.max.x) / 2, (b.min.z + b.max.z) / 2) > 100) continue;
       if (!this.tallest || b.max.y > this.tallest.y) this.tallest = { x0: b.min.x, x1: b.max.x, z0: b.min.z, z1: b.max.z, y: b.max.y };
     }
     // ---- boost gates (Free Flight) and wind lifts (everywhere)
@@ -341,7 +341,7 @@ export class Fun {
     if (p.rolls > this.rolls) { this.rolls = p.rolls; this.stunt('BARREL ROLL', 100); }
     if (p.boomed && !this.boomed) {
       this.stunt('SONIC BOOM', 150);
-      if (inCityArea(pos.x, pos.z) || cityDist(pos.x, pos.z) < 260) this.challenge('boomcity');
+      if (inCityArea(pos.x, pos.z) || cityDist(pos.x, pos.z) < 100) this.challenge('boomcity');
     }
     this.boomed = p.boomed;
     if (p.kmh >= 900) this.challenge('speed');

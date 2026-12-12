@@ -17,7 +17,7 @@ import { loadSentryModel } from './sentry';
 import { applyLook, patchScene } from './look';
 import { Grass } from './grass';
 import { Jungle } from './jungle';
-import { cityDist } from './city';
+import { cityDist, inCityArea, CITY_Y } from './city';
 import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
 import { Fun } from './fun';
 import { profile, saveProfile, levelOf, addXP, unlocksAt, TRAILS, trailLocked, CHALLENGES, LEVELS } from './profile';
@@ -603,7 +603,7 @@ function checkPostcards(dt: number) {
   pcCheckT -= dt;
   if (pcCheckT > 0 || !world || !pilot) return;
   pcCheckT = 0.25;
-  const id = world.extras.landmarkAt(pilot.pos, pilot.landed, pilot.onRoof, { city: world.city, plaza: world.plaza, lighthouse: world.lighthouse, peak: world.peak, inCanyon: world.inCanyon(pilot.pos) });
+  const id = world.extras.landmarkAt(pilot.pos, pilot.landed, pilot.onRoof, { city: world.city, plaza: world.plaza, lighthouse: world.lighthouse, peak: world.peak, inCanyon: world.inCanyon(pilot.pos), spots: world.cityLife.landmarks });
   if (!id || postcards[id]) return;
   const L = LANDMARKS.find((x) => x.id === id)!;
   postcards[id] = '1';
@@ -903,7 +903,7 @@ function drawMapBase() {
     const wx = (x / MAP_RES - 0.5) * WORLD_HALF * 2, wz = -WORLD_HALF + (y / MAP_H) * (MAP_Z1 + WORLD_HALF);
     const h = terrainHeight(wx, wz);
     const i = (y * MAP_RES + x) * 4;
-    const c = h < 0 ? [42, 111, 168] : h < 1.5 ? [238, 216, 160] : wz > 600 ? (h > 200 ? [60, 120, 60] : h > 90 ? [70, 145, 66] : [86, 168, 76]) : h > 110 ? [240, 240, 245] : h > 60 ? [150, 140, 130] : [86, 168, 76];
+    const c = h < 0 ? [42, 111, 168] : h < 1.5 ? [238, 216, 160] : Math.abs(h - CITY_Y) < 0.3 && inCityArea(wx, wz) ? [178, 178, 188] : wz > 600 ? (h > 200 ? [60, 120, 60] : h > 90 ? [70, 145, 66] : [86, 168, 76]) : h > 110 ? [240, 240, 245] : h > 60 ? [150, 140, 130] : [86, 168, 76];
     img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
   }
   g.putImageData(img, 0, 0);
@@ -929,6 +929,13 @@ function drawMap() {
   g.imageSmoothingEnabled = true;
   g.drawImage(mapBase, (-WORLD_HALF - px) * k, (-WORLD_HALF - pz) * k, WORLD_HALF * 2 * k, (MAP_Z1 + WORLD_HALF) * k);
   void m2p;
+  // the city's landmarks (upright emoji)
+  g.font = `${Math.round(13 * dpr)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const L of (world ? world.cityLife.landmarks : [])) {
+    const dx = (L.x - px) * k, dz = (L.z - pz) * k;
+    if (Math.hypot(dx, dz) > W / 2 - 8 * dpr) continue;
+    g.save(); g.translate(dx, dz); g.rotate(-(Math.PI + pilot.yaw)); g.fillText(L.icon, 0, 0); g.restore();
+  }
   for (const mk of [...(fun ? fun.markers() : []), ...mission.markers()]) {
     let dx = (mk.p.x - px) * k, dz = (mk.p.z - pz) * k;
     const d = Math.hypot(dx, dz), lim = W / 2 - 6 * dpr;
@@ -1055,7 +1062,7 @@ const worldSfx = {
     // beds
     sfx.ambience('waves', p.overSea || alt < 25 ? Math.max(0, 1 - alt / 70) : Math.max(0, 0.4 - alt / 60), 0.55);
     const dc = cityDist(pos.x, pos.z), db = w.life.bridgeCentre ? Math.hypot(pos.x - w.life.bridgeCentre.x, pos.z - w.life.bridgeCentre.z) : 1e9;
-    sfx.ambience('traffic', Math.max(0, 1 - dc / 280, 0.8 - db / 120) * Math.max(0, 1 - Math.max(0, pos.y - 20) / 140), 0.5);
+    sfx.ambience('traffic', Math.max(0, 1 - dc / 160, 0.8 - db / 120) * Math.max(0, 1 - Math.max(0, pos.y - 20) / 140), 0.5);
     sfx.ambience('hum', Math.max(0, 1 - pos.distanceTo(w.hangarDoor) / 70), 0.3);
     // gulls near the flocks
     this.gullT -= dt;

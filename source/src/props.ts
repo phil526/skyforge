@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { dequantize } from './gltfq';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import glbB64 from '../assets/models/q/world_props.glb';
+import landmarksB64 from '../assets/models/q/city_landmarks.glb';
 
 // World props modelled in Blender (tools/blender/world_props.py): hangar, city towers, bridge,
 // lighthouse, boats, cars, seagull, trees, rocks, wind turbines, cranes, range platform.
@@ -121,12 +123,15 @@ function convertMat(src: THREE.MeshStandardMaterial): THREE.Material {
 export async function loadProps() {
   if (props.size) return;
   winT = windowTex(false); glassT = windowTex(true); litWinT = litTex(false); litGlassT = litTex(true);
-  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  for (const b64 of [glbB64, landmarksB64]) {
+  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(b64 as unknown as string), '');
   dequantize(gltf.scene);
   for (const child of [...gltf.scene.children]) {
     child.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
+      // city_landmarks.glb ships without normals (smaller); flat-ish toon shading from computed ones
+      if (!m.geometry.attributes.normal) m.geometry = toCreasedNormals(m.geometry, 0.7);
       const sm = m.material as THREE.MeshStandardMaterial;
       if (sm.name.startsWith('SF_W_win_')) boxUV(m.geometry);
       m.material = convertMat(sm);
@@ -134,6 +139,7 @@ export async function loadProps() {
     });
     child.position.set(0, 0, 0);
     props.set(child.name, child);
+  }
   }
 }
 

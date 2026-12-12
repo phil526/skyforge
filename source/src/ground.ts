@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DISTRICTS } from './city';
 import floorUrl from '../assets/tex/floor.jpg';
 import rockUrl from '../assets/tex/rock.jpg';
 import grassUrl from '../assets/tex/grass.jpg';
@@ -19,7 +20,7 @@ let texs: { floor: THREE.Texture; rock: THREE.Texture; grass: THREE.Texture; aer
 function T() { return texs || (texs = { floor: rep(floorUrl), rock: rep(rockUrl), grass: rep(grassUrl), aerial: rep(aerialUrl) }); }
 
 const COMMON = `
-uniform sampler2D tFloor; uniform sampler2D tRock; uniform sampler2D tGrass; uniform sampler2D tAerial; uniform vec4 uCity; uniform vec3 uBase; uniform vec2 uPath[8];
+uniform sampler2D tFloor; uniform sampler2D tRock; uniform sampler2D tGrass; uniform sampler2D tAerial; uniform vec3 uCity[8]; uniform vec3 uBase; uniform vec2 uPath[8];
 varying vec3 vGW; varying vec3 vGN;
 float gH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -42,13 +43,13 @@ const VERT = (sh: THREE.WebGLProgramParametersWithUniforms) => {
 };
 
 /** jungle: where the forest grows (matches Jungle.green): not the base, the city or the canyon */
-export interface GroundOpts { baseYaw: number; city1: THREE.Vector3; city2: THREE.Vector3; canyon: THREE.Vector3; path: THREE.Vector3[] }
+export interface GroundOpts { baseYaw: number; canyon: THREE.Vector3; path: THREE.Vector3[] }
 export function groundMaterial(o: GroundOpts) {
   const t = T();
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.tFloor = { value: t.floor }; sh.uniforms.tRock = { value: t.rock }; sh.uniforms.tGrass = { value: t.grass }; sh.uniforms.tAerial = { value: t.aerial };
-    sh.uniforms.uCity = { value: new THREE.Vector4(o.city1.x, o.city1.z, o.city2.x, o.city2.z) };
+    sh.uniforms.uCity = { value: Array.from({ length: 8 }, (_, i) => { const d = DISTRICTS[i]; return d ? new THREE.Vector3(d.x, d.z, d.r + 25) : new THREE.Vector3(1e5, 1e5, 0); }) };
     sh.uniforms.uBase = { value: new THREE.Vector3(o.baseYaw, o.canyon.x, o.canyon.z) };
     sh.uniforms.uPath = { value: o.path.slice(0, 8).map((p) => new THREE.Vector2(p.x, p.z)) };
     VERT(sh);
@@ -60,7 +61,9 @@ export function groundMaterial(o: GroundOpts) {
         float cy = cos(-uBase.x), sy = sin(-uBase.x);
         vec2 br = vec2(bl.x * cy + bl.y * sy, -bl.x * sy + bl.y * cy);
         float inBase = step(abs(br.x), 56.0) * step(-38.0, br.y) * step(br.y, 130.0);
-        float forest = (1.0 - inBase) * step(185.0, length(vGW.xz - uCity.xy)) * step(175.0, length(vGW.xz - uCity.zw)) * step(215.0, length(vGW.xz - uBase.yz));
+        float inCity = 0.0;
+        for (int i = 0; i < 8; i++) inCity = max(inCity, step(length(vGW.xz - uCity[i].xy), uCity[i].z));
+        float forest = (1.0 - inBase) * (1.0 - inCity) * step(215.0, length(vGW.xz - uBase.yz));
         vec3 n = normalize(vGN);
         float dist = length(vGW - cameraPosition);
         float big = gN(vGW.xz * 0.045) * 0.6 + gN(vGW.xz * 0.19) * 0.4;

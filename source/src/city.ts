@@ -9,8 +9,8 @@ import type { SkyPreset } from './env';
 // and wave when the suit comes close. Buildings, vehicles, people, lamps, benches and the fountain are
 // Blender models (tools/blender/world_props.py); everything repeated is instanced to keep draw calls low.
 
-export const CITY_C1 = new THREE.Vector3(380, 0, -300);
-export const CITY_C2 = new THREE.Vector3(360, 0, -540);
+export const CITY_C1 = new THREE.Vector3(380, 0, -300);   // the street grid is anchored here
+export const CITY_C2 = new THREE.Vector3(380, 0, -560);
 export const CITY_Y = 7;
 const G = 38;                 // block pitch
 const ROAD = 9;               // road width
@@ -18,25 +18,82 @@ const HB = (G - ROAD) / 2;    // half block (pavement edge)
 const WALK = HB - 1.6;        // people walk this far from the block centre (shops end at HB - 2.6)
 const LANE = 2.3;
 
+/** Version 22: the city is three times the size. Each district is a disc of blocks (r = how far its
+ *  blocks reach); tall = how tall its middle grows (1 = the glass towers of downtown). */
+export interface District { name: string; x: number; z: number; r: number; tall: number }
+export const DISTRICTS: District[] = [
+  { name: 'Downtown', x: 380, z: -290, r: 175, tall: 1 },
+  { name: 'Old Town', x: 380, z: -560, r: 170, tall: 0.75 },
+  { name: 'Stadium Quarter', x: 640, z: -310, r: 160, tall: 0.55 },
+  { name: 'Westside', x: 120, z: -430, r: 160, tall: 0.6 },
+  { name: 'Rocket Point', x: 170, z: -680, r: 130, tall: 0.4 },
+  { name: 'Spire Rock Village', x: -120, z: -650, r: 120, tall: 0.3 },
+  { name: 'Canyon Gate', x: 500, z: -140, r: 90, tall: 0.5 },
+];
+
+/** Points of interest: landmarks on whole blocks of the grid (i, j = block index from CITY_C1). */
+export interface Poi { id: string; name: string; prop: string; i0: number; i1: number; j0: number; j1: number; scale: number; yaw: number; x: number; z: number; icon: string }
+const poi = (id: string, name: string, prop: string, icon: string, i0: number, i1: number, j0: number, j1: number, scale = 1, yaw = 0): Poi =>
+  ({ id, name, prop, icon, i0, i1, j0, j1, scale, yaw, x: CITY_C1.x + (i0 + i1) / 2 * G, z: CITY_C1.z + (j0 + j1) / 2 * G });
+export const POIS: Poi[] = [
+  poi('needle', 'Sky Needle', 'sky_needle', '🗼', -1, 0, 0, 1),
+  poi('stadium', 'Rocket Stadium', 'stadium', '🏟', 6, 8, -1, 0, 0.75),
+  poi('dome', 'Garden Dome', 'garden_dome', '🌴', 1, 2, -8, -7),
+  poi('wheel', 'Big Wheel', 'ferris_stand', '🎡', -9, -9, -3, -2),
+  poi('rocket', 'Rocket Monument', 'rocket_monument', '🚀', -6, -5, -10, -9),
+];
+const poiAt = (i: number, j: number) => POIS.find((p) => i >= p.i0 && i <= p.i1 && j >= p.j0 && j <= p.j1);
+
+/** how far outside the nearest district's blocks a point is (0 inside the city) */
 export function cityDist(x: number, z: number) {
-  return Math.min(Math.hypot(x - CITY_C1.x, z - CITY_C1.z), Math.hypot(x - CITY_C2.x, z - CITY_C2.z));
+  let best = 1e9;
+  for (const d of DISTRICTS) best = Math.min(best, Math.hypot(x - d.x, z - d.z) - d.r);
+  return Math.max(0, best);
 }
 /** inside the city's footprint (no wild trees here) */
 export function inCityArea(x: number, z: number) {
-  return Math.hypot(x - CITY_C1.x, z - CITY_C1.z) < 185 || Math.hypot(x - CITY_C2.x, z - CITY_C2.z) < 175;
+  for (const d of DISTRICTS) if (Math.hypot(x - d.x, z - d.z) < d.r + 25) return true;
+  return false;
+}
+/** 0 at a district's middle, 1 at its edge (the nearest, in those units), and its tallness */
+function cityCore(x: number, z: number) {
+  let f = 9, tall = 0;
+  for (const d of DISTRICTS) { const k = Math.hypot(x - d.x, z - d.z) / d.r; if (k < f) { f = k; tall = d.tall; } }
+  return { f, tall };
+}
+/** The city's flat ground (CITY_Y) with sloping beaches; -Infinity away from the city. */
+export function cityLand(x: number, z: number, noise: number) {
+  let s = -1e9;
+  for (const d of DISTRICTS) { const v = d.r + 75 - Math.hypot(x - d.x, z - d.z); if (v > s) s = v; }
+  if (s < -14) return -Infinity;
+  s += (noise - 0.5) * 24;
+  if (s <= 0) return -Infinity;
+  if (s >= 38) return CITY_Y;
+  let k = s / 38; k = k * k * (3 - 2 * k);
+  return -14 + (CITY_Y + 14) * k;
 }
 
-interface Cell { i: number; j: number; x: number; z: number; kind: 'tower' | 'park' | 'plaza' }
+interface Cell { i: number; j: number; x: number; z: number; kind: 'tower' | 'park' | 'plaza' | 'poi'; poi?: Poi }
 interface Car { a: number; b: number; s: number; len: number; speed: number; v: number; L: number; honkT: number; turn: { p0: THREE.Vector3; p1: THREE.Vector3; p2: THREE.Vector3; len: number; u: number; next: number } | null; type: number; slot: number; pos: THREE.Vector3; yaw: number }
 interface Ped { cross: { id: number; cx: number; cz: number; px: number; pz: number; dx: number; dz: number; side: number; walk: boolean; u: number; jit: number } | null; cell: Cell | null; u: number; dir: number; speed: number; phase: number; yaw: number; pos: THREE.Vector3; still: boolean; ring: number; wave: number; hop: number; slot: number }
 
 export interface City {
   towerBoxes: THREE.Box3[];
   plaza: THREE.Vector3;
+  /** the landmarks that were built (Version 22) */
+  landmarks: Poi[];
+  /** where the harbour cranes stand */
+  craneSpots: { p: THREE.Vector3; yaw: number }[];
   update(dt: number, cam: THREE.Vector3, player: THREE.Vector3 | null): void;
   setSky(p: SkyPreset, sunDir: THREE.Vector3): void;
   /** the plaza's big screen shows a live picture of the suit: render it (cheaply) before the main frame */
   screenCam(renderer: THREE.WebGLRenderer, player: THREE.Vector3 | null): void;
+}
+
+function poolTexFn() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.55, 'rgba(255,255,255,.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(cv);
 }
 
 const xRot = new THREE.Matrix4(), tmpM = new THREE.Matrix4(), tmpM2 = new THREE.Matrix4();
@@ -67,24 +124,47 @@ class Inst {
 export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (x: number, z: number) => number,
   collide: (b: THREE.Box3, pad?: number) => void, rooftops: THREE.Vector3[], R: () => number, bridgeEnd: THREE.Vector3): City {
   const hi = quality === 'high';
+  /** street detail (shops, signs, lamps, traffic lights, clutter): hidden from high up or far away */
+  const detail: THREE.Object3D[] = [];
+  let detailOn = true;
+  // ---------------- harbour cranes on the quays: walk out from a district's middle to the water's edge
+  const craneSpots: { p: THREE.Vector3; yaw: number }[] = [];
+  for (const [di, ang] of [[3, Math.PI * 1.02], [3, Math.PI * 1.16], [1, -Math.PI * 0.2]] as const) {
+    const d = DISTRICTS[di];
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    let r = d.r * 0.6;
+    while (r < d.r + 120 && ground(d.x + dx * r, d.z + dz * r) > CITY_Y - 0.3) r += 2;
+    r -= 9;
+    craneSpots.push({ p: new THREE.Vector3(d.x + dx * r, 0, d.z + dz * r), yaw: Math.atan2(dx, dz) });
+  }
   // ---------------- blocks
   const cells: Cell[] = [];
   const cellAt = new Map<string, Cell>();
-  const avoid = [bridgeEnd, new THREE.Vector3(548, 0, -330), new THREE.Vector3(552, 0, -250), new THREE.Vector3(400, 0, -112)];
-  for (let j = -11; j <= 5; j++) for (let i = -6; i <= 6; i++) {
+  const avoid = [bridgeEnd, ...craneSpots.map((c) => c.p)];
+  const flatAt = (x: number, z: number) => { const h = ground(x, z); return h > CITY_Y - 0.05 && h < CITY_Y + 0.4; };
+  const inDisc = (x: number, z: number) => DISTRICTS.some((d) => Math.hypot(x - d.x, z - d.z) <= d.r);
+  for (let j = -14; j <= 6; j++) for (let i = -15; i <= 13; i++) {
     const x = CITY_C1.x + i * G, z = CITY_C1.z + j * G;
-    if (Math.hypot(x - CITY_C1.x, z - CITY_C1.z) > 160 && Math.hypot(x - CITY_C2.x, z - CITY_C2.z) > 150) continue;
+    const pz = poiAt(i, j);
+    if (!pz && (!inDisc(x, z) || Math.hypot(x, z) > 830)) continue;
     let ok = true;
-    for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]]) if (ground(x + dx * (G / 2 + 2), z + dz * (G / 2 + 2)) < CITY_Y - 0.05) { ok = false; break; }
+    for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]]) if (!flatAt(x + dx * (G / 2 + 2), z + dz * (G / 2 + 2))) { ok = false; break; }
     if (!ok || avoid.some((a) => Math.hypot(a.x - x, a.z - z) < 36)) continue;
-    const c: Cell = { i, j, x, z, kind: 'tower' };
+    const c: Cell = { i, j, x, z, kind: pz ? 'poi' : 'tower', poi: pz };
     cells.push(c); cellAt.set(`${i},${j}`, c);
   }
-  // the plaza: the block nearest the new district's middle; a few parks elsewhere
-  let plazaCell = cells[0];
-  for (const c of cells) if (Math.hypot(c.x - CITY_C2.x, c.z - CITY_C2.z) < Math.hypot(plazaCell.x - CITY_C2.x, plazaCell.z - CITY_C2.z)) plazaCell = c;
+  // a landmark only stands if all its blocks made it
+  for (const p of POIS) {
+    let all = true;
+    for (let i = p.i0; i <= p.i1; i++) for (let j = p.j0; j <= p.j1; j++) if (!cellAt.get(`${i},${j}`)) all = false;
+    if (!all) { console.warn('landmark has no room', p.id); for (const c of cells) if (c.poi === p) { c.kind = 'tower'; c.poi = undefined; } }
+  }
+  // the plaza: the block nearest Old Town's middle; parks here and there (and round Sky Ring Race's
+  // ring at the Westside junction, so the race line stays open)
+  let plazaCell = cells.find((c) => c.kind === 'tower')!;
+  for (const c of cells) if (c.kind === 'tower' && Math.hypot(c.x - CITY_C2.x, c.z - CITY_C2.z) < Math.hypot(plazaCell.x - CITY_C2.x, plazaCell.z - CITY_C2.z)) plazaCell = c;
   plazaCell.kind = 'plaza';
-  for (const c of cells) if (c.kind === 'tower' && Math.hypot(c.x - CITY_C1.x, c.z - CITY_C1.z) > 45 && R() < 0.13) c.kind = 'park';
+  for (const c of cells) if (c.kind === 'tower' && (Math.hypot(c.x - 247, c.z + 433) < 30 || (cityCore(c.x, c.z).f > 0.25 && R() < 0.12))) c.kind = 'park';
 
   // ---------------- towers (instanced per model)
   const tall = ['tower_glass', 'tower_stepped', 'tower_round', 'tower_twist'];
@@ -103,9 +183,11 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const RS: Record<string, [number, number, number]> = { roof_tank: [1.8, 1.8, 4.6], roof_aerial: [1.2, 1.2, 9], roof_solar: [2.6, 3.2, 1.3], roof_garden: [3.1, 2.1, 1.2], roof_ac: [2.1, 1.0, 1.3] };
   for (const c of cells) {
     if (c.kind !== 'tower') continue;
-    const d = cityDist(c.x, c.z);
-    const brick = d >= 118 && R() < 0.45;
-    const list = d < 62 ? tall : d < 118 ? mid : low;
+    const core = cityCore(c.x, c.z);
+    const brick = core.f >= 0.72 * core.tall + 0.2 && R() < 0.45;
+    // keep the blocks right round a landmark low so it stands out
+    const byLandmark = POIS.some((p) => p.id !== 'needle' && c.i >= p.i0 - 1 && c.i <= p.i1 + 1 && c.j >= p.j0 - 1 && c.j <= p.j1 + 1);
+    const list = byLandmark ? ['tower_low_a', 'tower_low_b', 'brick_a', 'brick_b'] : core.f < 0.38 * core.tall ? tall : core.f < 0.72 * core.tall + 0.2 ? mid : low;
     const name = brick ? (R() < 0.5 ? 'brick_a' : 'brick_b') : list[Math.floor(R() * list.length)];
     const o = prop(name);
     o.position.set(c.x, CITY_Y - 1, c.z); o.rotation.y = Math.floor(R() * 4) * Math.PI / 2;
@@ -119,7 +201,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     collide(up);
     const rp = new THREE.Vector3(roof[0], roof[1], roof[2]).applyMatrix4(o.matrixWorld);
     rooftops.push(rp);
-    const key = `${name}|${c.z > -420 ? 1 : 2}`;   // per district, so a district behind the camera is skipped
+    const key = `${name}|${c.x > 330 ? 1 : 0}${c.z > -440 ? 1 : 0}`;   // per quarter of the map, so a quarter off screen is skipped
     let l = byModel.get(key); if (!l) byModel.set(key, l = []);
     rootTint.push({ key, slot: l.length, c: name === 'brick_b' ? paintCols[Math.floor(R() * paintCols.length)] : pastel[Math.floor(R() * pastel.length)], c2: trims[Math.floor(R() * trims.length)] });
     l.push(o.matrixWorld.clone());
@@ -127,7 +209,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     const faces: [number, number, number][] = [[1, 0, tb.max.x - c.x], [-1, 0, c.x - tb.min.x], [0, 1, tb.max.z - c.z], [0, -1, c.z - tb.min.z]];
     let shopFaces = 0;
     for (const [fx, fz, ext] of faces) {
-      if (!hi && shopFaces >= 2) break;
+      if (shopFaces >= (hi ? 2 : 1)) break;   // Version 22: two shop faces per block (one on low) now the city is 3x bigger
       const front = Math.min(ext + 0.12, HB - 2.6);
       if (front < 6) continue;
       const span = Math.min(fx ? tb.max.z - tb.min.z : tb.max.x - tb.min.x, 2 * (HB - 2.8));
@@ -177,6 +259,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   // shops: one instanced set, each with its own awning colour and shop name
   const SHOP_NAMES = ['PIZZA', 'TOYS', 'CAFE', 'BAKERY', 'BOOKS', 'BIKES', 'SWEETS', 'COMICS', 'FLOWERS', 'PETS', 'MUSIC', 'GAMES', 'ICE CREAM', 'KITES', 'ROBOTS', 'SPORTS'];
   const shopInst = new Inst(group, 'shop_front', shopMats.length, { shadow: false, tint: ['awning'] });
+  detail.push(...shopInst.meshes);
   const awnings = ['#e23a3a', '#2f7fe0', '#3fa34d', '#ffd23a', '#ff8514', '#9a5fd0', '#ff6fae', '#56c6d8', '#f4f4f6'].map((c) => new THREE.Color(c));
   const signIdx = new Float32Array(shopMats.length);
   shopMats.forEach((m, k) => { shopInst.set(k, m); shopInst.color(k, 'awning', awnings[Math.floor(R() * awnings.length)]); signIdx[k] = Math.floor(R() * SHOP_NAMES.length); });
@@ -217,6 +300,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     });
     sm.uniforms.map = signU.map; sm.uniforms.night = signU.night;
     const signs = new THREE.InstancedMesh(sg, sm, shopMats.length);
+    detail.push(signs);
     const off = new THREE.Matrix4().makeTranslation(0, 3.9, 0.16);
     shopMats.forEach((m, k) => signs.setMatrixAt(k, tmpM.multiplyMatrices(m, off)));
     signs.instanceMatrix.needsUpdate = true; signs.computeBoundingSphere();
@@ -247,7 +331,12 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   for (const c of cells) {
     const i2 = c.i * 2, j2 = c.j * 2;
     const nw = node(i2 - 1, j2 - 1), ne = node(i2 + 1, j2 - 1), sw = node(i2 - 1, j2 + 1), se = node(i2 + 1, j2 + 1);
-    addSeg(nw, ne); addSeg(sw, se); addSeg(nw, sw); addSeg(ne, se);
+    // no road through the middle of a landmark that covers several blocks
+    const same = (di: number, dj: number) => !!c.poi && cellAt.get(`${c.i + di},${c.j + dj}`)?.poi === c.poi;
+    if (!same(0, -1)) addSeg(nw, ne);
+    if (!same(0, 1)) addSeg(sw, se);
+    if (!same(-1, 0)) addSeg(nw, sw);
+    if (!same(1, 0)) addSeg(ne, se);
   }
 
   // ---------------- the ground layer: roads, lane lines, crossings, pavements, parks, plaza (one mesh)
@@ -279,7 +368,15 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       quad(mx + dx * end * (G / 2 - 9.2), mz + dz * end * (G / 2 - 9.2), dx, dz, 0.15, ROAD / 2 - 0.3, 0.07, cYel);
     }
   }
+  for (const p of POIS) {
+    if (!cells.some((c) => c.poi === p)) continue;
+    const hx = ((p.i1 - p.i0 + 1) * G - ROAD) / 2, hz = ((p.j1 - p.j0 + 1) * G - ROAD) / 2;
+    quad(p.x, p.z, 1, 0, hx, hz, 0.1, cPave2);
+    quad(p.x, p.z, 1, 0, hx - 0.35, hz - 0.35, 0.105, cStone);
+    if (p.id === 'dome' || p.id === 'wheel') quad(p.x, p.z, 1, 0, hx - 2.4, hz - 2.4, 0.11, cGrass);
+  }
   for (const c of cells) {
+    if (c.poi) continue;
     // pavement with a darker kerb line round it
     quad(c.x, c.z, 1, 0, HB, HB, 0.1, cPave2);
     quad(c.x, c.z, 1, 0, HB - 0.35, HB - 0.35, 0.105, cPave);
@@ -305,7 +402,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   {
     const lamps: THREE.Matrix4[] = [];
     segs.forEach(([a, b], k) => {
-      if (!hi && k % 2) return;
+      if (k % (hi ? 2 : 3)) return;
       const A = nodes[a], B = nodes[b];
       const dx = Math.sign(B.x - A.x), dz = Math.sign(B.z - A.z);
       const side = k % 2 ? 1 : -1;
@@ -315,6 +412,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       lamps.push(new THREE.Matrix4().compose(new THREE.Vector3(x, CITY_Y + 0.1, z), tmpQ.setFromAxisAngle(UP, yaw).clone(), ONE));
     });
     const li = new Inst(group, 'street_lamp', lamps.length, { shadow: false });
+    detail.push(...li.meshes); for (const im of li.meshes) { im.computeBoundingSphere(); im.frustumCulled = true; }
     lamps.forEach((m, k) => li.set(k, m)); li.done(); lampMs.push(...lamps);
     const trees: THREE.Matrix4[] = [], benches: THREE.Matrix4[] = [];
     for (const c of cells) {
@@ -343,11 +441,124 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     collide(new THREE.Box3(new THREE.Vector3(plaza.x - 0.7, CITY_Y, plaza.z - 0.7), new THREE.Vector3(plaza.x + 0.7, CITY_Y + 4.5, plaza.z + 0.7)));
   }
 
+  // ---------------- landmarks (Blender, tools/blender/city_landmarks.py): Sky Needle, Rocket Stadium,
+  // Garden Dome, Big Wheel and the Rocket Monument, each on whole blocks of the grid
+  const landmarks: Poi[] = POIS.filter((p) => cells.some((c) => c.poi === p));
+  const box = (cx: number, cz: number, hx: number, y0: number, y1: number, hz = hx) =>
+    collide(new THREE.Box3(new THREE.Vector3(cx - hx, CITY_Y + y0, cz - hz), new THREE.Vector3(cx + hx, CITY_Y + y1, cz + hz)));
+  let wheel: { obj: THREE.Object3D; cabs: Inst; hub: THREE.Vector3 } | null = null;
+  const searchSpots: { p: THREE.Vector3; ph: number }[] = [];
+  let pitchPool: THREE.Mesh | null = null;
+  for (const p of landmarks) {
+    const o = prop(p.prop);
+    o.position.set(p.x, CITY_Y + 0.1, p.z); o.rotation.y = p.yaw; o.scale.setScalar(p.scale);
+    group.add(o);
+    const S = p.scale;
+    if (p.id === 'needle') {
+      box(p.x, p.z, 15.5, -1, 0.7);
+      box(p.x, p.z, 8.6, 0, 6.3);
+      box(p.x, p.z, 4.0, 0, 112);
+      for (let k = 0; k < 3; k++) {
+        const a = k * 2 * Math.PI / 3 + Math.PI / 2;
+        const pts: [number, number][] = [[15, 0.6], [11, 30], [7.5, 62], [5, 92], [3.6, 110]];
+        for (let q = 0; q < pts.length - 1; q++) {
+          const [r0, y0] = pts[q], [r1, y1] = pts[q + 1];
+          // Blender (x, y) is game (x, -z)
+          const x0 = p.x + Math.cos(a) * r0, z0 = p.z - Math.sin(a) * r0, x1 = p.x + Math.cos(a) * r1, z1 = p.z - Math.sin(a) * r1;
+          collide(new THREE.Box3(new THREE.Vector3(Math.min(x0, x1) - 1.4, CITY_Y + y0, Math.min(z0, z1) - 1.4), new THREE.Vector3(Math.max(x0, x1) + 1.4, CITY_Y + y1, Math.max(z0, z1) + 1.4)));
+        }
+      }
+      box(p.x, p.z, 12.4, 110, 124.05);
+      box(p.x, p.z, 3.2, 124, 127.2);
+      rooftops.push(new THREE.Vector3(p.x, CITY_Y + 0.1 + 124.05, p.z - 7.5));
+      searchSpots.push({ p: new THREE.Vector3(p.x + 3, CITY_Y + 126, p.z), ph: 0 }, { p: new THREE.Vector3(p.x - 3, CITY_Y + 126, p.z), ph: Math.PI });
+    } else if (p.id === 'stadium') {
+      const A = 48 * S, B = 35.5 * S;
+      for (let k = 0; k < 28; k++) { const a = k / 28 * Math.PI * 2; box(p.x + Math.cos(a) * A, p.z + Math.sin(a) * B, 5.6 * S, 0, 11 * S); }
+      box(p.x, p.z, 40.5 * S, -1, 0.5 * S + 0.1, 28.5 * S);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(p.x + sx * 52 * S, p.z + sz * 40 * S, 0.9, 0, 37 * S);
+      box(p.x + 57.4 * S, p.z, 0.8 * S, 14 * S, 25 * S, 8 * S);
+      rooftops.push(new THREE.Vector3(p.x + 12, CITY_Y + 0.1 + 0.55 * S, p.z));
+      searchSpots.push({ p: new THREE.Vector3(p.x - 52 * S, CITY_Y + 37 * S, p.z - 40 * S), ph: 1 }, { p: new THREE.Vector3(p.x + 52 * S, CITY_Y + 37 * S, p.z + 40 * S), ph: 4 });
+      const pm = new THREE.MeshBasicMaterial({ map: poolTexFn(), color: new THREE.Color('#fff6dc'), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      pitchPool = new THREE.Mesh(new THREE.PlaneGeometry(90 * S, 66 * S).rotateX(-Math.PI / 2), pm);
+      pitchPool.position.set(p.x, CITY_Y + 0.1 + 0.6 * S, p.z); pitchPool.visible = false; pitchPool.renderOrder = 2; group.add(pitchPool);
+    } else if (p.id === 'dome') {
+      box(p.x, p.z, 18.4, -1, 1.6);
+      box(p.x, p.z, 22.4, 1.6, 9);
+      box(p.x, p.z, 18.5, 9, 16);
+      box(p.x, p.z, 11.5, 16, 22.4);
+      box(p.x, p.z, 3.3, 22, 26.8);
+      rooftops.push(new THREE.Vector3(p.x, CITY_Y + 0.1 + 26.8, p.z));
+      box(p.x, p.z + 23.5, 3.5, 1.6, 7.6, 2);
+      for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2 + 0.3; box(p.x + Math.cos(a) * 28, p.z - Math.sin(a) * 28, 1.2, 0, 8.8); }
+    } else if (p.id === 'wheel') {
+      const HUB = 31, WR = 27;
+      const hub = new THREE.Vector3(p.x, CITY_Y + 0.1 + HUB, p.z);
+      box(p.x, p.z, 11, -1, 1.1, 15);
+      box(p.x, p.z, 4.4, HUB - 2.6, HUB + 2.6, 2.6);
+      for (let k = 0; k < 20; k++) { const a = k / 20 * Math.PI * 2; box(p.x, p.z + Math.cos(a) * WR, 2.1, HUB + Math.sin(a) * WR - 2.6, HUB + Math.sin(a) * WR + 2.6, 2.6); }
+      for (const sx of [-1, 1]) for (const fz of [-1, 1]) for (let q = 0; q < 3; q++) {
+        const u0 = q / 3, u1 = (q + 1) / 3, X = sx * 3.4;
+        const x0 = X * 1.9 + (X - X * 1.9) * u0, x1 = X * 1.9 + (X - X * 1.9) * u1, z0 = fz * 13 * (1 - u0), z1 = fz * 13 * (1 - u1);
+        collide(new THREE.Box3(new THREE.Vector3(p.x + Math.min(x0, x1) - 0.8, CITY_Y + 1 + u0 * (HUB - 1), p.z + Math.min(z0, z1) - 0.8), new THREE.Vector3(p.x + Math.max(x0, x1) + 0.8, CITY_Y + 1 + u1 * (HUB - 1), p.z + Math.max(z0, z1) + 0.8)));
+      }
+      box(p.x + 8, p.z + 10, 2.4, 0, 4.4, 2.9);
+      const w = prop('ferris_wheel'); w.position.copy(hub); group.add(w);
+      const cabs = new Inst(group, 'ferris_cab', 16, { shadow: true, tint: ['red'] });
+      const cabCols = ['#e23a3a', '#2f7fe0', '#ffd23a', '#3fa34d', '#ff8514', '#9a5fd0', '#56c6d8', '#ff6fae'].map((c) => new THREE.Color(c));
+      for (let k = 0; k < 16; k++) cabs.color(k, 'red', cabCols[k % cabCols.length]);
+      wheel = { obj: w, cabs, hub };
+    } else if (p.id === 'rocket') {
+      box(p.x, p.z, 12.7, -1, 0.5);
+      box(p.x, p.z, 8, 0, 1.7);
+      box(p.x, p.z, 6, 0, 5.1);
+      box(p.x, p.z, 3.3, 5, 47.5);
+      box(p.x, p.z, 6.2, 4.5, 16);
+      rooftops.push(new THREE.Vector3(p.x + 4.5, CITY_Y + 0.1 + 5.1, p.z + 4.5));
+      searchSpots.push({ p: new THREE.Vector3(p.x, CITY_Y + 3, p.z + 12), ph: 2.2 });
+    }
+  }
+  const setWheel = (time: number) => {
+    if (!wheel) return;
+    const th = time * 0.11;
+    wheel.obj.rotation.x = th;
+    for (let k = 0; k < 16; k++) {
+      // cabins hang from the rim and stay upright as it turns
+      const a = k / 16 * Math.PI * 2 + th;
+      tmpM.makeTranslation(wheel.hub.x, wheel.hub.y + Math.sin(a) * 26, wheel.hub.z - Math.cos(a) * 26).multiply(tmpM2.makeScale(0.8, 0.8, 0.8));
+      wheel.cabs.set(k, tmpM);
+    }
+    wheel.cabs.done();
+  };
+  setWheel(0);
+  // searchlights sweeping the night sky from the landmarks
+  const search = (() => {
+    const g = new THREE.CylinderGeometry(7, 0.7, 170, 16, 1, true).translate(0, 85, 0);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uOp: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      vertexShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main(){ vY = position.y / 170.0; vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix * instanceMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: 'uniform float uOp; varying float vY; varying vec3 vN; varying vec3 vV; void main(){ float edge = pow(abs(dot(vN, vV)), 1.5); gl_FragColor = vec4(vec3(1.0, 0.95, 0.8) * uOp * edge * (1.0 - vY) * (1.0 - vY) * 0.5, 1.0); }',
+    });
+    const im = new THREE.InstancedMesh(g, mat, Math.max(1, searchSpots.length));
+    im.count = searchSpots.length; im.frustumCulled = false; im.visible = false; im.renderOrder = 3; group.add(im);
+    return { im, mat };
+  })();
+  const sweep = (time: number) => {
+    searchSpots.forEach((s, k) => {
+      const a = time * 0.35 + s.ph, tilt = 0.32 + Math.sin(time * 0.23 + s.ph) * 0.12;
+      tmpQ.setFromEuler(new THREE.Euler(Math.sin(a) * tilt, 0, Math.cos(a) * tilt));
+      search.im.setMatrixAt(k, tmpM.compose(s.p, tmpQ, ONE));
+    });
+    search.im.instanceMatrix.needsUpdate = true;
+  };
+  sweep(0);
+
   // ---------------- traffic lights where three or four roads meet. Each junction runs its own
   // 30 s cycle: along-x green 8 s, amber 2, all red 5 (people cross), along-z green 8, amber 2, all red 5.
   const CYCLE = 30;
   const junction = new Map<number, number>();
-  nodes.forEach((_, id) => { if (adj[id].length >= 3) junction.set(id, R() * CYCLE); });
+  nodes.forEach((_, id) => { if (adj[id].length >= 4 || (adj[id].length === 3 && cityCore(nodes[id].x, nodes[id].z).tall >= 0.75)) junction.set(id, R() * CYCLE); });
   let t = 0;
   const phaseOf = (id: number) => { const o = junction.get(id); return o === undefined ? -1 : (t + o) % CYCLE; };
   /** 0 green, 1 amber, 2 red for traffic along axis (0 = x, 1 = z) */
@@ -365,6 +576,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     lightMs.push(new THREE.Matrix4().compose(new THREE.Vector3(x, CITY_Y + 0.1, z), tmpQ.setFromAxisAngle(UP, Math.atan2(-dx, -dz)).clone(), ONE));
   }
   const tlInst = new Inst(group, 'traffic_light', Math.max(1, lights.length), { shadow: false, tint: ['tl_red', 'tl_amber', 'tl_green'] });
+  detail.push(...tlInst.meshes);
   lightMs.forEach((m, k) => tlInst.set(k, m)); tlInst.done();
   for (const im of tlInst.meshes) { im.count = lights.length; im.computeBoundingSphere(); im.frustumCulled = true; }
   const TL_ON = [new THREE.Color(4, 0.35, 0.25), new THREE.Color(4, 2.3, 0.2), new THREE.Color(0.3, 3.6, 0.9)];
@@ -405,6 +617,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const stallTint = ['#e23a3a', '#2f7fe0', '#3fa34d', '#ff8514'].map((c) => new THREE.Color(c));
   for (const [nm, mats] of clutter) {
     const ci = new Inst(group, nm, mats.length, { shadow: nm === 'bus_stop' || nm === 'market_stall', tint: nm === 'market_stall' ? ['awning'] : undefined });
+    detail.push(...ci.meshes);
     mats.forEach((m, k) => { ci.set(k, m); if (nm === 'market_stall') ci.color(k, 'awning', stallTint[k % 4]); });
     ci.done(); for (const im of ci.meshes) { im.computeBoundingSphere(); im.frustumCulled = true; }
   }
@@ -574,7 +787,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   };
 
   // ---------------- traffic
-  const NCAR = hi ? 90 : 46;
+  const NCAR = hi ? 160 : 72;
   const types = [{ name: 'car', n: Math.round(NCAR * 0.7), speed: 11, L: 4.2 }, { name: 'van', n: Math.round(NCAR * 0.15), speed: 9.5, L: 6 }, { name: 'bus', n: Math.round(NCAR * 0.15), speed: 8, L: 10 }];
   const carInst = types.map((t) => new Inst(group, t.name, t.n, { shadow: false, tint: ['car_paint'] }));
   const paints = ['#e23a3a', '#2f7fe0', '#ffd23a', '#f4f4f6', '#3fa34d', '#ff8514', '#1d2b6b', '#9a5fd0', '#2b2f3a', '#56c6d8'].map((c) => new THREE.Color(c));
@@ -615,8 +828,8 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
 
   // ---------------- people: walkers loop their block, a crowd circles the fountain, and some wait at
   // the crossings and cross when the lights all turn red
-  const NPED = hi ? 360 : 170;
-  const NPLAZA = hi ? 30 : 16, NCROSS = hi ? 56 : 24;
+  const NPED = hi ? 540 : 240;
+  const NPLAZA = hi ? 30 : 16, NCROSS = hi ? 96 : 40;
   const tintKeys = ['ped_cloth', 'ped_skin', 'ped_hair', 'ped_pants'];
   const pBody = new Inst(group, 'ped_body', NPED, { tint: tintKeys });
   const pLeg = new Inst(group, 'ped_leg', NPED * 2, { tint: tintKeys });
@@ -627,9 +840,10 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const pants = ['#2f4f86', '#22242a', '#7a6a4f', '#5b6272', '#3a5a3a', '#2f4f86'].map((c) => new THREE.Color(c));
   const peds: Ped[] = [];
   const jids = [...junction.keys()];
+  const walkCells = cells.filter((c) => !c.poi);
   for (let k = 0; k < NPED; k++) {
     const atPlaza = k < NPLAZA, crosser = !atPlaza && k < NPLAZA + NCROSS && jids.length > 0;
-    const cell = atPlaza ? plazaCell : cells[Math.floor(R() * cells.length)];
+    const cell = atPlaza ? plazaCell : walkCells[Math.floor(R() * walkCells.length)];
     const pc = cloth[Math.floor(R() * cloth.length)], ps = skin[Math.floor(R() * skin.length)], ph = hair[Math.floor(R() * hair.length)], pp = pants[Math.floor(R() * pants.length)];
     for (const inst of [pBody, pArm]) { inst.color(k, 'ped_cloth', pc); inst.color(k, 'ped_skin', ps); inst.color(k, 'ped_hair', ph); inst.color(k, 'ped_pants', pp); }
     for (const l of [k * 2, k * 2 + 1]) { pLeg.color(l, 'ped_pants', pp); }
@@ -693,7 +907,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   paintLights();
 
   return {
-    towerBoxes, plaza,
+    towerBoxes, plaza, landmarks, craneSpots,
     setSky(p: SkyPreset, sunDir: THREE.Vector3) {
       night = p.night || 0; rain = p.rain || 0;
       if (lampMat?.userData.base) lampMat.color.copy(lampMat.userData.base).multiplyScalar(night > 0 ? 3.4 : 1);
@@ -702,6 +916,8 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       signU.night.value = night;
       poolMat.opacity = night * (0.5 + rain * 0.25) + rain * 0.08; pools.visible = poolMat.opacity > 0.01;
       headMat.opacity = night * 0.55 + rain * 0.18; heads.visible = headMat.opacity > 0.01;
+      search.mat.uniforms.uOp.value = night * (1 - rain * 0.4); search.im.visible = night > 0.01 && searchSpots.length > 0;
+      if (pitchPool) { (pitchPool.material as THREE.MeshBasicMaterial).opacity = night * 0.42; pitchPool.visible = night > 0.01; }
       // wet roads: darker and shiny
       groundMat.color.setScalar(1 - rain * 0.3); groundMat.specular.setScalar(rain * 0.32); groundMat.shininess = 70;
       steam.m.uniforms.uCol.value.set(night ? '#9aa6c0' : '#eef2f6');
@@ -726,6 +942,10 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     update(dt: number, cam: THREE.Vector3, player: THREE.Vector3 | null) {
       t += dt;
       const dc = cityDist(cam.x, cam.z);
+      if (wheel && wheel.hub.distanceToSquared(cam) < 900 * 900) setWheel(t);
+      const showDetail = cam.y < CITY_Y + (hi ? 260 : 190) && dc < (hi ? 240 : 160);
+      if (showDetail !== detailOn) { detailOn = showDetail; for (const o of detail) o.visible = showDetail; }
+      if (search.im.visible) sweep(t);
       // ---- lights, flags, blinking roof lights, the screen, steam
       lightT -= dt; if (lightT <= 0) { lightT = 0.25; paintLights(); }
       clothU.uT.value = t;
@@ -734,9 +954,9 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         const page = Math.floor(t / 7) % 4, k = (t % 7) / 7;
         if (page !== screen.page) { screen.page = page; screen.live = page === 1; screen.plane.material = screen.live ? screen.liveMat : screen.mat; }
         screenT -= dt;
-        if (!screen.live && screenT <= 0 && dc < 600) { screenT = 0.1; drawScreen(page, k, night); }
+        if (!screen.live && screenT <= 0 && screen.pos.distanceTo(cam) < 600) { screenT = 0.1; drawScreen(page, k, night); }
       }
-      if (dc < 500) {
+      if (dc < 300) {
         const N = steam.life.length;
         for (let i = 0; i < N; i++) {
           const v = vents[Math.floor(i / 6)];
@@ -747,7 +967,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         steam.pts.visible = true;
       } else steam.pts.visible = false;
       // ---- traffic (hidden when far away)
-      const carsVis = dc < 900;
+      const carsVis = dc < 700;
       if (carsVis !== carsOn) { carsOn = carsVis; carInst.forEach((c) => c.visible(carsVis)); heads.visible = carsVis && headMat.opacity > 0.01; }
       if (carsVis) {
         onSeg.clear();
@@ -806,7 +1026,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         if (heads.visible) heads.instanceMatrix.needsUpdate = true;
       }
       // ---- people, pigeons, balloons (only when close enough to see them)
-      const pedVis = dc < 420;
+      const pedVis = dc < 240;
       if (pedVis !== pedsOn) { pedsOn = pedVis; for (const i of [pBody, pLeg, pArm, bInst, wInst, balloonInst]) i.visible(pedVis); }
       if (!pedVis) { sfx.cityBed(0, 0); return; }
       const near = player && player.y < CITY_Y + 24;

@@ -5,7 +5,7 @@ import { Sea } from './sea';
 import { Life } from './life';
 import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props';
 import { SkyExtras } from './skyextra';
-import { buildCity, inCityArea, CITY_C1, CITY_C2, City } from './city';
+import { buildCity, inCityArea, cityLand, CITY_C1, City } from './city';
 import { cloudBillboards } from './cloudsprite';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { River, riverCarve, riverInfo, RIVER_CENTRE } from './river';
@@ -20,8 +20,6 @@ export const WORLD_HALF = 900;
 interface Isle { x: number; z: number; r: number; h: number; flat?: number; rough: number; canyon?: boolean }
 export const ISLES: Isle[] = [
   { x: 0, z: 0, r: 170, h: 10, flat: 0.75, rough: 0.12 },        // home: Skyforge base
-  { x: 380, z: -300, r: 230, h: 7, flat: 0.85, rough: 0 },       // Harbour City
-  { x: 360, z: -540, r: 200, h: 7, flat: 0.85, rough: 0 },       // Harbour City south district
   { x: -420, z: -330, r: 250, h: 170, rough: 0.35 },            // Mount Ember
   { x: -330, z: 330, r: 150, h: 45, rough: 0.4 },               // Palm Cove hills
   { x: 330, z: 380, r: 120, h: 28, rough: 0.5 },                // Lighthouse Point
@@ -89,6 +87,19 @@ function heightOf(x: number, z: number, skipCanyon: boolean): number {
       const ridge = 1 - Math.abs(fbm(x * 0.02, z * 0.02, 3) * 2 - 1);
       const ih = s.h * k * (1 - s.rough + s.rough * (n * 0.8 + ridge * 0.6)) + 3 * k;
       h = Math.max(h, ih - 14 * (1 - Math.min(1, k * 3)));
+    }
+  }
+  // Harbour City's flat land (Version 22: seven districts, src/city.ts), with a channel kept open
+  // under the bridge (Sky Ring Race ring 3 flies under it)
+  if (z < -60 && x > -330) {
+    let ch = cityLand(x, z, fbm(x * 0.01 + 3.1, z * 0.01 + 7.7, 3));
+    if (ch > -14) {
+      const ax = 140, az = -110, bx = 250, bz = -210, abx = bx - ax, abz = bz - az;
+      const t = ((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz);
+      const dd = Math.hypot(x - (ax + abx * t), z - (az + abz * t));
+      const cap = -8 + Math.max(0, dd - 26) * 0.9 + Math.max(0, 0.1 - t) * 400 + Math.max(0, t - 0.72) * 400;
+      if (ch > cap) ch = cap;
+      if (ch > h) h = ch;
     }
   }
   // the Jungle Valley mainland to the north
@@ -270,7 +281,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   terrain.receiveShadow = true;
   group.add(terrain);
   // the realistic look: the same ground smooth-shaded, with photo detail (src/ground.ts)
-  const gMat = groundMaterial({ baseYaw: Math.PI * 0.25, city1: CITY_C1, city2: CITY_C2, canyon: CANYON_C, path: trail.pts });
+  const gMat = groundMaterial({ baseYaw: Math.PI * 0.25, canyon: CANYON_C, path: trail.pts });
   const smoothColours = (g: THREE.BufferGeometry, canyonPatch: boolean) => {
     g.computeVertexNormals();
     const P = g.attributes.position as THREE.BufferAttribute, Nn = g.attributes.normal as THREE.BufferAttribute;
@@ -467,7 +478,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     });
   }
   // harbour cranes on the city's sea front
-  for (const [x, z, ry] of [[548, -330, Math.PI / 2], [552, -250, Math.PI / 2], [400, -112, 0]] as const) {
+  for (const { p: { x, z }, yaw: ry } of city.craneSpots) {
     const gy = Math.max(terrainHeight(x, z), 0);
     const o = add(prop('crane'), x, gy, z, ry);
     collide(propBox(o, 23.5));
