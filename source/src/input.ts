@@ -15,6 +15,8 @@ export interface Sticks {
   shield: boolean;
   /** aim over the shoulder: pad LT, right mouse button, V, touch AIM */
   aim: boolean;
+  /** the arrow keys' left/right on their own (on the ground they turn while A/D strafe) */
+  kx: number;
 }
 
 const DEAD = 0.18;
@@ -25,7 +27,7 @@ function dz(v: number) {
 
 class Input {
   keys = new Set<string>();
-  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false, shield: false, aim: false };
+  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false, shield: false, aim: false, kx: 0 };
   private mouseAim = false; private mouseFire = false;
   private queue: Action[] = [];
   private padPrev: Record<string, boolean> = {};
@@ -71,6 +73,7 @@ class Input {
   poll(dt: number) {
     const k = this.keys;
     let lx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    const kx = (k.has('ArrowRight') && !k.has('KeyD') ? 1 : 0) - (k.has('ArrowLeft') && !k.has('KeyA') ? 1 : 0);
     let ly = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
     let rx = (k.has('KeyL') ? 1 : 0) - (k.has('KeyJ') ? 1 : 0);
     let ry = (k.has('KeyI') ? 1 : 0) - (k.has('KeyK') ? 1 : 0);
@@ -141,7 +144,7 @@ class Input {
       if (t.aim) aim = true;
     }
     const c = (v: number) => Math.max(-1, Math.min(1, v));
-    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire, shield, aim };
+    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire, shield, aim, kx };
   }
 
   pressed(): Action[] { const q = this.queue; this.queue = []; return q; }
