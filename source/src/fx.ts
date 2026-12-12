@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 
+/** 1 in the realistic look: puffs fade softly from the middle (no hard-edged discs) */
+export const fxSoft = { value: 1 };
+
 /** Simple pooled particles (one Points object, per-particle colour + size via attributes). */
 export class Particles {
   points: THREE.Points;
@@ -15,10 +18,10 @@ export class Particles {
     g.setAttribute('size', new THREE.BufferAttribute(this.size, 1));
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending, vertexColors: true,
-      uniforms: { scale: { value: 600 } },
+      uniforms: { scale: { value: 600 }, soft: fxSoft },
       vertexShader: `attribute float size; varying vec3 vC; varying float vF; uniform float scale;
         void main(){ vC = color; vec4 mv = modelViewMatrix*vec4(position,1.0); vF = smoothstep(3.0, 11.0, -mv.z); gl_PointSize = size * scale / max(1.0, -mv.z); gl_Position = projectionMatrix*mv; }`,
-      fragmentShader: `varying vec3 vC; varying float vF; void main(){ vec2 d = gl_PointCoord-0.5; float r = dot(d,d); if(r>0.25 || vF < 0.01) discard; gl_FragColor = vec4(vC, (1.0 - r*3.0) * vF); }`,
+      fragmentShader: `varying vec3 vC; varying float vF; uniform float soft; void main(){ vec2 d = gl_PointCoord-0.5; float r = dot(d,d); if(r>0.25 || vF < 0.01) discard; float a = mix(1.0 - r*3.0, pow(1.0 - r*4.0, 2.2) * 0.75, soft); gl_FragColor = vec4(vC, a * vF); }`,
     });
     this.points = new THREE.Points(g, m);
     this.points.frustumCulled = false;

@@ -49,6 +49,15 @@ export const PRESET: Record<SkyId, SkyPreset> = {
   },
 };
 
+/** Version 18: the realistic look uses natural daylight colours (clear blue sky, white sun, blue-grey haze) */
+export const envLook = { real: true };
+const REAL: Partial<Record<SkyId, Partial<SkyPreset>>> = {
+  golden: { top: '#3f7fd0', mid: '#cfd9e0', bot: '#efe1cc', sunCol: '#ffe2b8', sunI: 3.3, hemiSky: '#dde8f2', hemiGround: '#5d6a46', hemiI: 1.7,
+    fog: '#c9d2d6', fogNear: 120, fogFar: 1700, seaDeep: '#0f4a6e', seaShallow: '#2f8f8a', seaSky: '#b9cfe0', glare: 0.55, cloud: '#fffaf2', cloudShade: '#b8c0cc', bloom: 0.6 },
+  day: { top: '#2f73d2', mid: '#9cc4e6', bot: '#dbe7ee', sunCol: '#fff6e8', sunI: 3.4, elev: 0.9, hemiSky: '#d8e7f5', hemiGround: '#5a6a42', hemiI: 1.75,
+    fog: '#b8cddc', fogNear: 120, fogFar: 1700, seaDeep: '#0d4f73', seaShallow: '#2b9a92', seaSky: '#a9cbe6', glare: 0.45, cloud: '#ffffff', cloudShade: '#aab8c8', bloom: 0.5 },
+};
+
 export class Env {
   p: SkyPreset;
   sun: THREE.DirectionalLight;
@@ -61,17 +70,17 @@ export class Env {
   private shadowSize: number;
 
   constructor(private scene: THREE.Scene, public id: SkyId, quality: 'low' | 'high') {
-    const p = this.p = PRESET[id];
+    const p = this.p = envLook.real ? { ...PRESET[id], ...(REAL[id] || {}) } : PRESET[id];
     this.sunDir.set(Math.cos(p.elev) * Math.sin(p.azim), Math.sin(p.elev), Math.cos(p.elev) * Math.cos(p.azim)).normalize();
     this.skyU = {
       top: { value: new THREE.Color(p.top) }, mid: { value: new THREE.Color(p.mid) }, bot: { value: new THREE.Color(p.bot) },
       sunDir: { value: this.sunDir }, sunCol: { value: new THREE.Color(p.sunCol) }, sunSize: { value: p.sunSize }, time: { value: 0 },
-      night: { value: p.night || 0 }, space: { value: 0 },
+      night: { value: p.night || 0 }, space: { value: 0 }, real: { value: envLook.real ? 1 : 0 },
     };
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 16), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false, uniforms: this.skyU,
       vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-      fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; uniform float sunSize; uniform float night; uniform float space; uniform float time; varying vec3 vP;
+      fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; uniform float sunSize; uniform float night; uniform float space; uniform float time; uniform float real; varying vec3 vP;
         float hash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         void main(){
           vec3 d = normalize(vP);
@@ -103,15 +112,23 @@ export class Env {
           vec3 discC = mix(vec3(1.0, 0.98, 0.9) * 3.0, vec3(0.92, 0.95, 1.0) * 1.8, moon);
           // moon craters: a few darker patches across the disc
           if (moon > 0.0) { vec3 q = (d - sunDir) * 900.0; discC *= 1.0 - 0.18 * smoothstep(0.3, 0.6, sin(q.x * 1.3) * sin(q.y * 1.7 + q.z)); }
-          c = mix(c, discC, disc * step(0.01, sunSize));
-          c += sunCol * ring * 0.5 * step(0.01, sunSize) * (1.0 - moon);
+          if (real > 0.5) {
+            // realistic: a soft bright sun with a wide haze glow, a paler sky near the horizon, no comic ring
+            c = mix(c, mix(c, vec3(0.86, 0.9, 0.93), 0.55), (1.0 - smoothstep(0.0, 0.25, abs(y))) * (1.0 - moon) * (1.0 - space));
+            c += sunCol * (pow(sd, 8.0) * 0.25 + pow(sd, 300.0) * 1.2) * step(0.01, sunSize) * (1.0 - moon);
+            c = mix(c, discC * 1.4, smoothstep(0.9994, 0.9997, sd) * step(0.01, sunSize));
+          } else {
+            c = mix(c, discC, disc * step(0.01, sunSize));
+            c += sunCol * ring * 0.5 * step(0.01, sunSize) * (1.0 - moon);
+          }
           gl_FragColor = vec4(c, 1.0);
         }`,
     }));
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
     scene.add(this.sky);
-    scene.fog = new THREE.Fog(p.fog, p.fogNear, p.fogFar);
+    // realistic look: thickening blue-grey air with distance (aerial haze) instead of a flat fog band
+    scene.fog = envLook.real && !p.night ? new THREE.FogExp2(p.fog, p.rain ? 0.0024 : 0.00115) : new THREE.Fog(p.fog, p.fogNear, p.fogFar);
     scene.background = new THREE.Color(p.fog);
     this.hemi = new THREE.HemisphereLight(p.hemiSky, p.hemiGround, p.hemiI);
     scene.add(this.hemi);

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Suit, POSES, Pose } from './suit';
+import { Suit, POSES, Pose, suitLook, suitRealU } from './suit';
 import { World, Box } from './world';
 import { input } from './input';
 import { sfx } from './audio';
@@ -21,10 +21,10 @@ const vapourMat = () => new THREE.ShaderMaterial({
 
 /** the SHIELD dome: see-through blue with a bright rim, a hex pattern and a ripple where a bolt strikes */
 const domeMaterial = () => new THREE.ShaderMaterial({
-  uniforms: { uK: { value: 0 }, uTime: { value: 0 }, uHit: { value: new THREE.Vector3(0, 0, 1) }, uHitT: { value: 9 } },
+  uniforms: { uK: { value: 0 }, uTime: { value: 0 }, uHit: { value: new THREE.Vector3(0, 0, 1) }, uHitT: { value: 9 }, uReal: suitRealU },
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   vertexShader: 'varying vec3 vP; varying float vF; void main(){ vP = normalize(position); vec4 mv = modelViewMatrix * vec4(position, 1.0); vF = abs(dot(normalize(normalMatrix * normal), normalize(-mv.xyz))); gl_Position = projectionMatrix * mv; }',
-  fragmentShader: `uniform float uK; uniform float uTime; uniform vec3 uHit; uniform float uHitT; varying vec3 vP; varying float vF;
+  fragmentShader: `uniform float uK; uniform float uTime; uniform vec3 uHit; uniform float uHitT; uniform float uReal; varying vec3 vP; varying float vF;
     float hexd(vec2 p){ p = abs(p); return max(dot(p, vec2(0.866, 0.5)), p.y); }
     void main(){
       vec2 uv = vec2(atan(vP.x, vP.y) * 2.2, vP.z * 7.0);
@@ -39,6 +39,8 @@ const domeMaterial = () => new THREE.ShaderMaterial({
       float flash = smoothstep(0.5, 0.0, d) * max(0.0, 1.0 - uHitT * 5.0);
       float scan = 0.5 + 0.5 * sin(vP.z * 30.0 - uTime * 6.0);
       float i = (0.07 + hex * 0.32 + rim * 0.9 + edge * 0.5 + scan * 0.05 + ring * 1.4 + flash * 1.2) * uK;
+      // realistic: a clear energy bubble (like the clip): even tint, bright fresnel edge, faint cells
+      if (uReal > 0.5) i = (0.1 + hex * 0.05 + pow(1.0 - vF, 3.0) * 1.1 + edge * 0.35 + ring * 0.9 + flash * 0.8) * uK;
       vec3 c = mix(vec3(0.25, 0.75, 1.3), vec3(1.2, 1.6, 1.8), clamp(ring + flash, 0.0, 1.0));
       gl_FragColor = vec4(c * i, i);
     }`,
@@ -1334,9 +1336,11 @@ export class Pilot {
       cam.up.set(0, 1, 0).applyAxisAngle(fwd, -this.bank * 0.4);
       cam.lookAt(look);
     } else {
-      const dist = (6.8 + this.speed01 * 1.2) * sc;
+      // realistic look: a closer, lower over-the-back camera like a modern action game
+      const real = suitLook.real;
+      const dist = (real ? (this.landed ? 4.4 : 5.4 + this.speed01 * 1.6) : 6.8 + this.speed01 * 1.2) * sc;
       const yaw = this.yaw + this.lookYaw;
-      const h = (2.2 + (1 - this.tilt) * 0.8) * sc - this.pitch * 2 + this.lookPitch * 5;
+      const h = (real ? (this.landed ? 1.25 : 1.5 + (1 - this.tilt) * 0.5) : 2.2 + (1 - this.tilt) * 0.8) * sc - this.pitch * 2 + this.lookPitch * 5;
       const want = tmpV.set(this.pos.x - Math.sin(yaw) * dist * Math.cos(this.pitch * 0.6), this.pos.y + h, this.pos.z - Math.cos(yaw) * dist * Math.cos(this.pitch * 0.6));
       const ground = Math.max(this.world.groundAt(want.x, want.z), 0) + 1.5;
       if (want.y < ground) want.y = ground;
@@ -1346,6 +1350,7 @@ export class Pilot {
       this.camPos.lerp(want, 1 - Math.exp(-dt * 6));
       cam.position.copy(this.camPos);
       const look = tmpV2.copy(this.pos).addScaledVector(fwd, 4 * sc);
+      if (real) look.y += (this.landed ? 0.55 : 0.35) * sc;
       this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
       cam.up.set(0, 1, 0);
       cam.lookAt(this.camLook);

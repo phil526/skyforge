@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { fbm, rng } from './noise';
-import { Env, SkyId } from './env';
+import { Env, SkyId, envLook } from './env';
 import { Sea } from './sea';
 import { Life } from './life';
 import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props';
 import { SkyExtras } from './skyextra';
-import { buildCity, inCityArea, CITY_C1, City } from './city';
+import { buildCity, inCityArea, CITY_C1, CITY_C2, City } from './city';
+import { cloudBillboards } from './cloudsprite';
+import { River, riverCarve, riverInfo, RIVER_CENTRE } from './river';
+import { groundMaterial, rockMaterial } from './ground';
 
 // World: sea, islands, a harbour city, a mountain, the Skyforge base.
 // +Y up. Sea level is y = 0. Units are metres.
@@ -86,7 +89,9 @@ function heightOf(x: number, z: number, skipCanyon: boolean): number {
       h = Math.max(h, ih - 14 * (1 - Math.min(1, k * 3)));
     }
   }
-  return h;
+  // the Palm Cove river and its gorge
+  const rc = riverCarve(x, z);
+  return rc < h ? rc : h;
 }
 
 export interface Box { min: THREE.Vector3; max: THREE.Vector3 }
@@ -102,7 +107,7 @@ export interface World {
   sea: Sea;
   life: Life;
   update(dt: number, cam: THREE.Camera, focus: THREE.Vector3, vel?: THREE.Vector3): void;
-  setSky(id: SkyId): void;
+  setSky(id: SkyId, force?: boolean): void;
   /** 0..1: how deep inside a cloud a point is */
   cloudAt(p: THREE.Vector3): number;
   groundAt(x: number, z: number): number;
@@ -119,6 +124,10 @@ export interface World {
   cityLife: City;
   /** thruster wash: trees near this point bend away (k 0..1) */
   setWash(p: THREE.Vector3, k: number): void;
+  /** realistic look: the jungle trail the walk-in happens on (kid start, suit spot, facing, path points) */
+  trail: { start: THREE.Vector3; suit: THREE.Vector3; yaw: number; pts: THREE.Vector3[] };
+  /** realistic look: smooth photo-textured ground and stone; comic look: toon ground and the Blender trees */
+  setReal(real: boolean): void;
   /** inside Red Canyon, below the rim */
   inCanyon(p: THREE.Vector3): boolean;
 }
@@ -180,13 +189,15 @@ const toonMat = (c: THREE.ColorRepresentation, extra: THREE.MeshToonMaterialPara
 /** Instance a Blender prop many times (one InstancedMesh per material). */
 function scatter(group: THREE.Group, name: string, mats: THREE.Matrix4[], shadow = true, sway = false) {
   const parts = propParts(name);
+  const out: THREE.InstancedMesh[] = [];
   for (const { geo, mat } of parts) {
     const im = new THREE.InstancedMesh(geo, sway ? swayMat(mat) : mat, mats.length);
     mats.forEach((m, i) => im.setMatrixAt(i, m));
     im.castShadow = shadow; im.receiveShadow = true;
     im.computeBoundingSphere();
-    group.add(im);
+    group.add(im); out.push(im);
   }
+  return out;
 }
 
 export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: SkyId = 'golden'): World {
@@ -195,6 +206,16 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const boxes: Box[] = [];
   const rooftops: THREE.Vector3[] = [];
   let env = new Env(scene, sky, quality);
+  // the jungle trail for the realistic walk-in: off the side of the base apron into the forest, curving a little
+  const trail = (() => {
+    const yaw0 = Math.PI * 0.25, c = Math.cos(-yaw0), s = Math.sin(-yaw0);
+    const W = (rx: number, rz: number) => new THREE.Vector3(rx * c - rz * s, 0, rx * s + rz * c - 30);
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 7; i++) { const rx = -44 - i * 9; pts.push(W(rx, 45 + Math.sin(i * 0.9) * 3.5)); }
+    for (const p of pts) p.y = heightOf(p.x, p.z, true);
+    const dir = pts[4].clone().sub(pts[1]).setY(0).normalize();
+    return { start: pts[1].clone(), suit: pts[1].clone().addScaledVector(dir, 13), yaw: Math.atan2(dir.x, dir.z), pts };
+  })();
 
   // --- terrain (flat-shaded toon, takes shadows)
   const SEG = quality === 'low' ? 120 : 170;
@@ -202,7 +223,23 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const tg = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
   tg.rotateX(-Math.PI / 2);
   const pos = tg.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) pos.setY(i, heightOf(pos.getX(i), pos.getZ(i), true));
+  // near the river the coarse ground is pushed down out of sight: the river's own finer patch covers it
+  const CELLW = SIZE / SEG, RIV_CORE = 52;
+  const riverCore = (x: number, z: number) => riverInfo(x, z).d < RIV_CORE;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    let low = false;
+    for (let a = -1; a <= 1 && !low; a++) for (let b = -1; b <= 1 && !low; b++) low = riverCore(x + a * CELLW, z + b * CELLW);
+    if (!low) { pos.setY(i, heightOf(x, z, true)); continue; }
+    let m = 1e9;
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) m = Math.min(m, heightOf(x + a * CELLW * 0.5, z + b * CELLW * 0.5, true));
+    pos.setY(i, m - 1.5);
+  }
+  const riverCellShown = (x: number, z: number) => {
+    const i = Math.floor((x + SIZE / 2) / CELLW), j = Math.floor((z + SIZE / 2) / CELLW);
+    for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 1]]) if (riverCore((i + a) * CELLW - SIZE / 2, (j + b) * CELLW - SIZE / 2)) return true;
+    return false;
+  };
   const nonIdx = tg.toNonIndexed();
   nonIdx.computeVertexNormals();
   const p2 = nonIdx.attributes.position as THREE.BufferAttribute;
@@ -220,6 +257,25 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const terrain = new THREE.Mesh(nonIdx, toonMat('#ffffff', { vertexColors: true }));
   terrain.receiveShadow = true;
   group.add(terrain);
+  // the realistic look: the same ground smooth-shaded, with photo detail (src/ground.ts)
+  const gMat = groundMaterial({ baseYaw: Math.PI * 0.25, city1: CITY_C1, city2: CITY_C2, canyon: CANYON_C, path: trail.pts });
+  const smoothColours = (g: THREE.BufferGeometry, canyonPatch: boolean) => {
+    g.computeVertexNormals();
+    const P = g.attributes.position as THREE.BufferAttribute, Nn = g.attributes.normal as THREE.BufferAttribute;
+    const cc = new Float32Array(P.count * 3);
+    for (let i = 0; i < P.count; i++) {
+      const x = P.getX(i), y = P.getY(i), z = P.getZ(i), slope = (1 - Nn.getY(i)) * 2.2;
+      const rock = canyonPatch && Math.hypot(x - CANYON_C.x, z - CANYON_C.z) < 200 && y > 1 && (slope > 0.45 || y < 50);
+      const c = rock ? strata(y) : colorFor(y, slope, fbm(x * 0.05, z * 0.05, 2), x, z);
+      cc[i * 3] = c.r; cc[i * 3 + 1] = c.g; cc[i * 3 + 2] = c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cc, 3));
+    return g;
+  };
+  const terrainReal = new THREE.Mesh(smoothColours(tg, false), gMat);
+  terrainReal.receiveShadow = true; terrainReal.visible = false;
+  group.add(terrainReal);
+  const realOnly: THREE.Object3D[] = [terrainReal], toonOnly: THREE.Object3D[] = [terrain];
   // Red Canyon: its own finer patch of ground so the narrow canyon and its ledges keep their shape
   {
     const PS = 420, PN = quality === 'low' ? 120 : 168;
@@ -248,7 +304,36 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     pn.setAttribute('color', new THREE.BufferAttribute(pc, 3));
     const patch = new THREE.Mesh(pn, toonMat('#ffffff', { vertexColors: true }));
     patch.receiveShadow = true; group.add(patch);
+    const patchReal = new THREE.Mesh(smoothColours(pg, true), gMat);
+    patchReal.receiveShadow = true; patchReal.visible = false; patchReal.position.y = 0.02; group.add(patchReal);
+    realOnly.push(patchReal); toonOnly.push(patch);
   }
+
+  // Palm Cove river: its own finer patch of ground so the gorge, banks and waterfall cliff keep their shape
+  {
+    const PS = 330, PN = quality === 'low' ? 110 : 165;
+    const pg = new THREE.PlaneGeometry(PS, PS, PN, PN); pg.rotateX(-Math.PI / 2); pg.translate(RIVER_CENTRE.x, 0, RIVER_CENTRE.z);
+    const pp = pg.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pp.count; i++) {
+      const x = pp.getX(i), z = pp.getZ(i), h = heightOf(x, z, true);
+      pp.setY(i, riverCellShown(x, z) ? h : h - 0.6);
+    }
+    const pn = pg.toNonIndexed(); pn.computeVertexNormals();
+    const q2 = pn.attributes.position as THREE.BufferAttribute, qn = pn.attributes.normal as THREE.BufferAttribute;
+    const pc = new Float32Array(q2.count * 3);
+    for (let i = 0; i < q2.count; i += 3) {
+      const cy = (q2.getY(i) + q2.getY(i + 1) + q2.getY(i + 2)) / 3, cx = (q2.getX(i) + q2.getX(i + 1) + q2.getX(i + 2)) / 3, cz = (q2.getZ(i) + q2.getZ(i + 1) + q2.getZ(i + 2)) / 3;
+      const c = colorFor(cy, (1 - qn.getY(i)) * 2.2, fbm(cx * 0.05, cz * 0.05, 2), cx, cz);
+      for (let k = 0; k < 3; k++) { pc[(i + k) * 3] = c.r; pc[(i + k) * 3 + 1] = c.g; pc[(i + k) * 3 + 2] = c.b; }
+    }
+    pn.setAttribute('color', new THREE.BufferAttribute(pc, 3));
+    const patch = new THREE.Mesh(pn, toonMat('#ffffff', { vertexColors: true }));
+    patch.receiveShadow = true; group.add(patch);
+    const patchReal = new THREE.Mesh(smoothColours(pg, false), gMat);
+    patchReal.receiveShadow = true; patchReal.visible = false; group.add(patchReal);
+    realOnly.push(patchReal); toonOnly.push(patch);
+  }
+  const river = new River(scene, quality);
 
   // --- sea
   const sea = new Sea(terrainHeight, WORLD_HALF, quality);
@@ -414,7 +499,15 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       const s = 1.2 + R() * (h < 2 ? 4 : 2.5);
       rocks.push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.2, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.28), new THREE.Vector3(s, s * (0.6 + R() * 0.6), s)));
     }
-    scatter(group, 'palm', palms, true, true); scatter(group, 'round_tree', rounds, true, true); scatter(group, 'pine', pines, true, true); scatter(group, 'rock', rocks, false);
+    toonOnly.push(...scatter(group, 'palm', palms, true, true), ...scatter(group, 'round_tree', rounds, true, true), ...scatter(group, 'pine', pines, true, true));
+    // boulders: toon stone in the comic look, mossy photo granite in the realistic look
+    const rk = scatter(group, 'rock', rocks, false);
+    toonOnly.push(...rk);
+    for (const im of rk) {
+      const r2 = new THREE.InstancedMesh(im.geometry, rockMaterial(), im.count);
+      r2.instanceMatrix = im.instanceMatrix; r2.receiveShadow = true; r2.castShadow = true; r2.visible = false;
+      r2.computeBoundingSphere(); group.add(r2); realOnly.push(r2);
+    }
   }
 
   // --- rope bridges across Red Canyon (Blender)
@@ -431,13 +524,29 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   }
 
   // --- puffy toon clouds (one instanced mesh); flying into one fills the screen with mist
-  const cloudU = { lit: { value: new THREE.Color() }, shade: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3() }, fogC: { value: new THREE.Color() }, fogNear: { value: 0 }, fogFar: { value: 1 } };
+  const cloudU = { real: { value: 0 }, lit: { value: new THREE.Color() }, shade: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3() }, fogC: { value: new THREE.Color() }, fogNear: { value: 0 }, fogFar: { value: 1 } };
   const cloudMat = new THREE.ShaderMaterial({
     uniforms: cloudU,
     vertexShader: `varying vec3 vN; varying vec3 vW;
       void main(){ mat4 mm = modelMatrix * instanceMatrix; vec4 w = mm * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(mm) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform vec3 lit; uniform vec3 shade; uniform vec3 sunDir; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; varying vec3 vN; varying vec3 vW;
+    fragmentShader: `uniform vec3 lit; uniform vec3 shade; uniform vec3 sunDir; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; uniform float real; varying vec3 vN; varying vec3 vW;
+      float cH(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+      float cN(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mix(cH(i), cH(i + vec3(1,0,0)), f.x), mix(cH(i + vec3(0,1,0)), cH(i + vec3(1,1,0)), f.x), f.y),
+                   mix(mix(cH(i + vec3(0,0,1)), cH(i + vec3(1,0,1)), f.x), mix(cH(i + vec3(0,1,1)), cH(i + vec3(1,1,1)), f.x), f.y), f.z); }
       void main(){ vec3 n = normalize(vN); float l = dot(n, sunDir); vec3 V = normalize(cameraPosition - vW);
+        if (real > 0.5) {
+          // soft cumulus: wrapped light, a silver lining towards the sun, wispy see-through edges broken up by noise
+          float nz = cN(vW * 0.045) * 0.6 + cN(vW * 0.13) * 0.4;
+          float ndv = max(dot(n, V), 0.0);
+          float a = smoothstep(0.05, 0.55, ndv * 0.9 + (nz - 0.5) * 0.7);
+          float wrap = clamp(l * 0.5 + 0.5, 0.0, 1.0);
+          vec3 c = mix(shade * 1.05, lit * 1.1, smoothstep(0.15, 0.95, wrap + (nz - 0.5) * 0.35));
+          c += lit * pow(1.0 - ndv, 3.0) * max(dot(-V, sunDir), 0.0) * 0.6;
+          float f = smoothstep(fogNear, fogFar * 1.25, length(vW - cameraPosition));
+          gl_FragColor = vec4(mix(c, fogC, f * 0.85), a * 0.92);
+          return;
+        }
         vec3 c = l > 0.15 ? lit : mix(shade, lit, 0.35);
         if (l < -0.35) c = shade;
         c = mix(c, lit * 1.08, pow(1.0 - max(dot(n, V), 0.0), 3.0) * 0.6);
@@ -465,9 +574,17 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   clouds.frustumCulled = false;
   group.add(clouds);
   const cm = new THREE.Matrix4(), cq = new THREE.Quaternion(), cv = new THREE.Vector3();
+  // realistic look: photo cloud puffs instead of the toon lumps
+  const cloudB = cloudBillboards(lumps.length, cloudU);
+  cloudB.visible = false;
+  group.add(cloudB);
+  const bs = new THREE.Vector3();
   const placeClouds = () => {
-    lumps.forEach((L, i) => { cm.compose(cv.copy(cloudC[L.c].p).add(L.off), cq, L.s); clouds.setMatrixAt(i, cm); });
-    clouds.instanceMatrix.needsUpdate = true;
+    lumps.forEach((L, i) => {
+      cm.compose(cv.copy(cloudC[L.c].p).add(L.off), cq, L.s); clouds.setMatrixAt(i, cm);
+      cm.compose(cv, cq, bs.set(L.s.x * 2.9, L.s.x * 2.9 * 0.82, 1)); cloudB.setMatrixAt(i, cm);
+    });
+    clouds.instanceMatrix.needsUpdate = true; cloudB.instanceMatrix.needsUpdate = true;
   };
   placeClouds();
 
@@ -477,10 +594,15 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const applySky = () => {
     const p = env.p;
     sea.setSky(p, env.sunDir);
+    river.setSky(new THREE.Color(p.seaSky), new THREE.Color(p.sunCol).multiplyScalar(p.sunSize > 0 ? 1 : 0.3), env.sunDir, p.night || 0);
     (cloudU.lit.value as THREE.Color).set(p.cloud); (cloudU.shade.value as THREE.Color).set(p.cloudShade);
     (cloudU.sunDir.value as THREE.Vector3).copy(env.sunDir);
     (cloudU.fogC.value as THREE.Color).set(p.fog); cloudU.fogNear.value = p.fogNear; cloudU.fogFar.value = p.fogFar;
+    cloudU.real.value = envLook.real ? 1 : 0;
+    cloudMat.transparent = envLook.real; cloudMat.depthWrite = !envLook.real; cloudMat.needsUpdate = true;
     clouds.count = Math.min(lumps.length, Math.round(lumps.length * Math.min(1, 0.62 * p.cloudCover)));
+    cloudB.count = clouds.count;
+    clouds.visible = !envLook.real; cloudB.visible = envLook.real;
     // storms bring the clouds down
     cloudC.forEach((c, i) => { c.p.y = p.rain ? 90 + (i % 5) * 18 : 130 + ((i * 53) % 170); });
     placeClouds();
@@ -495,7 +617,11 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
 
   let t = 0;
   return {
-    group, boxes, rooftops, hangarDoor, launchDir, basePad, sea, life, extras, city: cityC, plaza: city.plaza, cityLife: city,
+    group, boxes, rooftops, hangarDoor, launchDir, basePad, trail, sea, life, extras, city: cityC, plaza: city.plaza, cityLife: city,
+    setReal(real: boolean) {
+      for (const o of realOnly) o.visible = real;
+      for (const o of toonOnly) o.visible = !real;
+    },
     setWash(p: THREE.Vector3, k: number) { washU.uWash.value.copy(p); washU.uWashK.value = k; },
     inCanyon(p: THREE.Vector3) {
       if (Math.hypot(p.x - CANYON_C.x, p.z - CANYON_C.z) > 170) return false;
@@ -505,8 +631,8 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     lighthouse: lhP, boat: boatP, peak,
     bridge: { a: bA, b: bB, deckY },
     groundAt: terrainHeight,
-    setSky(id: SkyId) {
-      if (env.id === id) return;
+    setSky(id: SkyId, force = false) {
+      if (env.id === id && !force) return;
       env.dispose();
       env = new Env(scene, id, quality);
       applySky();
@@ -526,6 +652,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       t += dt;
       env.update(dt, cam, focus, vel);
       sea.update(dt, cam.position);
+      river.update(dt, cam.position);
       for (const c of cloudC) { c.p.x += dt * c.speed; if (c.p.x > 900) c.p.x = -900; }
       placeClouds();
       boat.position.y = 0.2 + Math.sin(t * 1.3) * 0.25; boat.rotation.z = Math.sin(t * 0.9) * 0.05;

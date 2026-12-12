@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SkyPreset } from './env';
+import { SkyPreset, envLook } from './env';
 
 // Comic sea: rolling swell, toon-banded light, sun glints, turquoise shallows and foam lines
 // along every beach (from a baked depth map), plus foam wakes behind boats and the suit.
@@ -31,7 +31,7 @@ export class Sea {
       deep: { value: new THREE.Color() }, shallow: { value: new THREE.Color() }, skyC: { value: new THREE.Color() },
       sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color() },
       fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1500 },
-      wakes: { value: this.wakes }, chop: { value: 1 },
+      wakes: { value: this.wakes }, chop: { value: 1 }, real: { value: 1 }, skyTop: { value: new THREE.Color() },
     };
     const SEG = quality === 'high' ? 180 : 110;
     // a grid that is dense near the middle and stretches out to the horizon
@@ -65,7 +65,7 @@ export class Sea {
         }`,
       fragmentShader: `
         uniform float time; uniform sampler2D depthTex; uniform float halfW; uniform vec3 deep; uniform vec3 shallow; uniform vec3 skyC;
-        uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; uniform vec4 wakes[${N_WAKE}]; uniform float chop;
+        uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; uniform vec4 wakes[${N_WAKE}]; uniform float chop; uniform float real; uniform vec3 skyTop;
         varying vec3 vW; varying vec3 vN; varying float vCrest;
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -80,6 +80,39 @@ export class Sea {
           float near = 1.0 - smoothstep(60.0, 380.0, dist);
           vec3 n = normalize(vN + vec3(r1 - 0.5, 0.0, r2 - 0.5) * 0.35 * near);
           vec3 V = normalize(cameraPosition - vW);
+          if (real > 0.5) {
+            // realistic water: fine ripples, sky reflected by the angle you look at it, a soft sun path, clear shallows
+            vec2 q = vW.xz;
+            float e = 0.35;
+            float a1 = noise(q * 0.35 + vec2(time * 0.35, time * 0.2)), a2 = noise(q * 0.35 + vec2(e, 0.0) + vec2(time * 0.35, time * 0.2)), a3 = noise(q * 0.35 + vec2(0.0, e) + vec2(time * 0.35, time * 0.2));
+            float b1 = noise(q * 1.1 - vec2(time * 0.5, -time * 0.8)), b2 = noise(q * 1.1 + vec2(e, 0.0) - vec2(time * 0.5, -time * 0.8)), b3 = noise(q * 1.1 + vec2(0.0, e) - vec2(time * 0.5, -time * 0.8));
+            float c1 = noise(q * 3.3 + vec2(time * 1.1, time * 0.6)), c2 = noise(q * 3.3 + vec2(e, 0.0) + vec2(time * 1.1, time * 0.6)), c3 = noise(q * 3.3 + vec2(0.0, e) + vec2(time * 1.1, time * 0.6));
+            float nf = 1.0 - smoothstep(30.0, 600.0, dist);
+            vec3 rn = vec3((a1 - a2) * 0.9 + (b1 - b2) * 0.5 + (c1 - c2) * 0.25 * nf, 0.0, (a1 - a3) * 0.9 + (b1 - b3) * 0.5 + (c1 - c3) * 0.25 * nf) * (0.45 + 0.4 * nf);
+            vec3 n2 = normalize(vN + rn);
+            float shoreD = smoothstep(0.0, 0.5, depth);
+            vec3 body = mix(shallow * 1.1, deep, shoreD) * (0.55 + 0.45 * max(dot(n2, sunDir), 0.0));
+            vec3 R = reflect(-V, n2);
+            vec3 skyR = mix(skyC, skyTop, clamp(R.y * 1.6, 0.0, 1.0));
+            float fr = 0.03 + 0.97 * pow(1.0 - max(dot(n2, V), 0.0), 5.0);
+            vec3 col = mix(body, skyR, clamp(fr * 1.1, 0.0, 0.92));
+            float sp = max(dot(R, sunDir), 0.0);
+            col += sunCol * (pow(sp, 900.0) * 6.0 + pow(sp, 90.0) * 0.35);
+            // soft lapping foam right at the beach and behind the suit
+            float sh = 1.0 - smoothstep(0.0, 0.03, depth);
+            float lap = smoothstep(0.6, 0.9, sin(depth * 160.0 - time * 1.6 + noise(vW.xz * 0.15) * 5.0)) * (1.0 - smoothstep(0.0, 0.06, depth));
+            float fm = max(sh * 0.7, lap * 0.35) * step(0.0005, depth + 0.0006) * smoothstep(0.3, 0.7, noise(vW.xz * 0.7));
+            for (int i = 0; i < ${N_WAKE}; i++) {
+              vec4 w = wakes[i];
+              if (w.w <= 0.0) continue;
+              float d = length(vW.xz - w.xy) / w.z;
+              fm = max(fm, w.w * 0.6 * (1.0 - smoothstep(0.4, 1.0, d)) * smoothstep(0.45, 0.75, noise(vW.xz * 1.3 + w.xy)));
+            }
+            col = mix(col, vec3(0.92, 0.95, 0.96), clamp(fm, 0.0, 1.0));
+            float fogR = smoothstep(fogNear, fogFar, dist);
+            gl_FragColor = vec4(mix(col, fogC, fogR), 1.0);
+            return;
+          }
           // colour: shallows to deep, light in two toon bands
           vec3 water = mix(shallow, deep, smoothstep(0.0, 0.55, depth));
           float ndl = dot(n, sunDir);
@@ -123,6 +156,8 @@ export class Sea {
     (u.fogC.value as THREE.Color).set(p.fog); u.fogNear.value = p.fogNear; u.fogFar.value = p.fogFar;
     (u.sunDir.value as THREE.Vector3).copy(sunDir);
     u.chop.value = p.rain ? 1.6 : 1;
+    u.real.value = envLook.real ? 1 : 0;
+    (u.skyTop.value as THREE.Color).set(p.top);
   }
 
   /** Leave a patch of foam (x, z) of radius r. */

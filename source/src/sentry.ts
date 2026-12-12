@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { dequantize } from './gltfq';
 import glbB64 from '../assets/models/q/sentry.glb';
+import ruinsB64 from '../assets/models/q/ruins.glb';
+import { suitLook } from './suit';
 import { Pilot, Target } from './flight';
 import { World, terrainHeight } from './world';
 import { sfx } from './audio';
@@ -21,7 +23,12 @@ export async function loadSentryModel() {
   const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
   dequantize(gltf.scene);
   model = gltf.scene;
+  const rg = await new GLTFLoader().parseAsync(b64ToBuf(ruinsB64 as unknown as string), '');
+  dequantize(rg.scene);
+  rg.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh && !ruinsGeo) ruinsGeo = (o as THREE.Mesh).geometry; });
 }
+/** Version 18: old stone ruins (Blender, tools/blender/ruins.py) the nests guard in the realistic jungle */
+export let ruinsGeo: THREE.BufferGeometry | null = null;
 
 /** where the four sentry nests hover (x, z); height comes from the ground below */
 export const NESTS: [number, number][] = [[170, 140], [-330, 330], [330, 380], [640, 40]];
@@ -38,14 +45,27 @@ interface Bolt { m: THREE.Mesh; vel: THREE.Vector3; life: number; back: boolean 
 
 const BOLT_GEO = new THREE.CapsuleGeometry(0.16, 1.3, 4, 8).rotateX(Math.PI / 2);
 const BOLT_GLOW_GEO = new THREE.CapsuleGeometry(0.42, 1.6, 4, 8).rotateX(Math.PI / 2);
+// realistic look (like the clip): short orange plasma blobs with a soft glow round them
+const BOLT_GEO_R = new THREE.SphereGeometry(0.2, 12, 8).scale(1, 1, 2.2);
+let haloTex: THREE.Texture | null = null;
+function halo() {
+  if (haloTex) return haloTex;
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d')!; const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return (haloTex = new THREE.CanvasTexture(c));
+}
 
 export class Sentries {
   targets: Target[] = [];
   list: Sentry[] = [];
   group = new THREE.Group();
   private bolts: Bolt[] = [];
-  private coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.4, 1.2), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  private coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.5, 0.7), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   private glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.18, 0.08), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
+  private haloMat = new THREE.SpriteMaterial({ map: halo(), color: new THREE.Color(2.2, 0.75, 0.2), transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
+  private haloBack = new THREE.SpriteMaterial({ map: halo(), color: new THREE.Color(0.4, 1.6, 2.4), transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
   private backCore = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 2.2, 2.4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   private backGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 1.2, 1.6), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
   /** how many bolts the shield stopped, how many hit the suit (for the results and the challenges) */
@@ -59,7 +79,7 @@ export class Sentries {
       const gy = Math.max(terrainHeight(x, z), 0);
       for (let i = 0; i < PER_NEST; i++) {
         const a = (i / PER_NEST) * Math.PI * 2 + n;
-        const home = new THREE.Vector3(x + Math.cos(a) * 9, gy + 16 + i * 3, z + Math.sin(a) * 9);
+        const home = new THREE.Vector3(x + Math.cos(a) * 9, gy + (suitLook.real ? 6 + i * 2.5 : 16 + i * 3), z + Math.sin(a) * 9);
         this.add(home, n);
       }
     });
@@ -157,8 +177,11 @@ export class Sentries {
     const lead = p.vel.clone().multiplyScalar((d / BOLT_SPEED) * 0.55);
     const aim = p.pos.clone().add(lead).add(new THREE.Vector3((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2));
     const vel = aim.sub(from).setLength(BOLT_SPEED);
-    const m = new THREE.Mesh(BOLT_GEO, this.coreMat);
-    m.add(new THREE.Mesh(BOLT_GLOW_GEO, this.glowMat));
+    const real = suitLook.real;
+    const m = new THREE.Mesh(real ? BOLT_GEO_R : BOLT_GEO, this.coreMat);
+    if (real) {
+      const sp = new THREE.Sprite(this.haloMat); sp.scale.setScalar(2.4); m.add(sp);
+    } else m.add(new THREE.Mesh(BOLT_GLOW_GEO, this.glowMat));
     m.position.copy(from);
     m.lookAt(from.clone().add(vel));
     this.scene.add(m);
@@ -192,7 +215,7 @@ export class Sentries {
             if (dd < bd && to.normalize().dot(b.vel.clone().normalize()) > 0.3) { bd = dd; best = s; }
           }
           if (best) b.vel.copy(best.obj.position.clone().sub(b.m.position).setLength(b.vel.length()));
-          b.m.material = this.backCore; (b.m.children[0] as THREE.Mesh).material = this.backGlow;
+          b.m.material = this.backCore; { const ch = b.m.children[0]; if ((ch as THREE.Sprite).isSprite) (ch as THREE.Sprite).material = this.haloBack; else (ch as THREE.Mesh).material = this.backGlow; }
           b.m.lookAt(b.m.position.clone().add(b.vel));
         } else if (b.m.position.distanceTo(p.pos) < 1.25 * p.scale) {
           this.hits++; p.hurt(b.vel); this.onHurt?.();

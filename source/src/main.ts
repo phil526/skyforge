@@ -5,7 +5,7 @@ import { loadSuitLibrary, Suit, suitTime, POSES, Pose, FINISHES, DECALS, Finish,
 import { Post, makeFx } from './post';
 import { loadProps } from './props';
 import { loadWorkshopProps } from './wsprops';
-import { SKIES, SkyId, PRESET } from './env';
+import { SKIES, SkyId, PRESET, envLook } from './env';
 import { LANDMARKS } from './skyextra';
 import { Workshop } from './workshop';
 import { SuitUp } from './suitup';
@@ -15,6 +15,7 @@ import { WalkIn, loadKidLibrary } from './walkin';
 import { loadSentryModel } from './sentry';
 import { applyLook, patchScene } from './look';
 import { Grass } from './grass';
+import { Jungle } from './jungle';
 import { cityDist } from './city';
 import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
 import { Fun } from './fun';
@@ -95,9 +96,10 @@ let introMode = store.get<IntroMode>('intro', 'walk');
 let walkin: WalkIn | null = null;
 let realLook = store.get<string>('look', 'real') !== 'comic';
 let grass: Grass | null = null;
+let jungle: Jungle | null = null;
 sfx.musicOn = store.get<boolean>('music', true);
 sfx.voicesOn = store.get<boolean>('voices', true);
-let skyId = store.get<SkyId>('sky', 'golden');
+let skyId = store.get<SkyId>('sky', 'day');
 
 const PRESET_DEFAULT = PRESETS[0];
 let loadout: Loadout = { ...PRESET_DEFAULT.loadout, ...store.get<Partial<Loadout>>('loadout', {}) };
@@ -676,7 +678,7 @@ function openPauseAgain() {
   pauseMenu.onBack = () => closePause();
 }
 const lookLabel = () => 'LOOK: ' + (realLook ? 'REALISTIC' : 'COMIC');
-function setPicture(real: boolean) { realLook = real; store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; }
+function setPicture(real: boolean) { realLook = real; store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; envLook.real = real; if (world) { world.setSky(skyId, true); world.setReal(real); jungle?.setSun(world.env.sunDir); } }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
   if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT stop · B barrel roll · hold Y shield · right stick look · R3 camera. To land: stop near the ground and let go of RT. On the ground the stick walks and A runs.';
@@ -1131,6 +1133,8 @@ function ensureWorld() {
   buildRange(world);
   patchScene(flightScene);
   grass = new Grass(flightScene, quality, world.launchDir);
+  jungle = new Jungle(flightScene, quality, world.launchDir, world.trail.pts);
+  world.setReal(realLook);
 }
 
 function startFlight(id: MissionId, walk = false) {
@@ -1145,8 +1149,9 @@ function startFlight(id: MissionId, walk = false) {
   flightSuit.soot = ws.suit.soot;
   flightSuit.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.ShaderMaterial).isShaderMaterial) m.castShadow = true; });
   world!.setSky(skyId);
+  jungle?.setSun(world!.env.sunDir);
   sfx.setRain(world!.env.p.rain);
-  { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : '#3e5560'); }
+  { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : realLook ? '#3b4a2c' : '#3e5560'); }
   pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
   pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
   if (walk) walkin = new WalkIn(flightScene, flightSuit, world!, flightCam, scale);
@@ -1385,7 +1390,8 @@ function step(dt: number) {
     if (screen !== 'flight') return;
     walkin.update(dt);
     world.update(dt, flightCam, walkin.kidPosition, ZERO3);
-    grass?.update(dt, walkin.kidPosition, realLook);
+    grass?.update(dt, walkin.kidPosition, false);
+    jungle?.update(dt, walkin.kidPosition, realLook);
     world.cityLife.screenCam(renderer, walkin.kidPosition);
     hintEl.textContent = walkin.hint;
     (objEl.children[0] as HTMLElement).textContent = 'Suit up!';
@@ -1422,7 +1428,8 @@ function step(dt: number) {
         fs.wet += ((world.env.p.rain ? 1 : 0) - fs.wet) * (1 - Math.exp(-dt * (world.env.p.rain ? 0.25 : 0.05))); }
       flightSuit!.update(dt);
       world.update(dt, flightCam, pilot.pos, pilot.vel);
-      grass?.update(dt, pilot.pos, realLook);
+      grass?.update(dt, pilot.pos, false);
+      jungle?.update(dt, pilot.pos, realLook);
       world.cityLife.screenCam(renderer, pilot.pos);
       const st = mission.update(dt);
       fun?.update(dt, flightCam);
@@ -1525,7 +1532,7 @@ async function boot() {
   if (TEST) {
     (window as any).__sf = {
       get screen() { return screen; }, get pilot() { return pilot; }, get mission() { return mission; }, get loadout() { return loadout; },
-      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, profile, photo,
+      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, get jungle() { return jungle; }, profile, photo,
       renderer, post, get world() { return world; }, get fx() { return fx; }, sfx, Raycaster: THREE.Raycaster,
       /** jump the suit-up show to time t (game paused afterwards until unfreeze) */
       cineTo(t: number) {

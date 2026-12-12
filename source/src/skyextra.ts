@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { rockMaterial } from './ground';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { cloudBillboards, type CloudU } from './cloudsprite';
 import { prop } from './props';
 import { fbm } from './noise';
 import { Ribbon } from './weaponfx';
 import { lightBeam } from './wsfx';
-import { SkyPreset } from './env';
+import { SkyPreset, envLook } from './env';
 import { sfx } from './audio';
 import type { Box } from './world';
 
@@ -42,7 +45,7 @@ export const LANDMARKS: Landmark[] = [
   { id: 'rainbow', name: 'Over the Rainbow', emoji: '🌈', blurb: 'Fly through the rainbow' },
 ];
 
-interface Storm { g: THREE.Group; ang: number; r: number; cloudMat: THREE.MeshLambertMaterial; curtain: THREE.ShaderMaterial; next: number; bolt: THREE.Mesh | null; boltT: number }
+interface Storm { g: THREE.Group; lumps: THREE.Mesh[]; bb: THREE.InstancedMesh; ang: number; r: number; cloudMat: THREE.MeshLambertMaterial; curtain: THREE.ShaderMaterial; next: number; bolt: THREE.Mesh | null; boltT: number }
 interface Jet { o: THREE.Object3D; r: number; y: number; ang: number; dir: number; speed: number; trails: Ribbon[]; pushT: number }
 interface Puff { s: THREE.Sprite; t: number; life: number; v: THREE.Vector3; s0: number; s1: number; a: number }
 
@@ -69,6 +72,7 @@ export class SkyExtras {
   private t = 0;
   private night = 0;
   private sunDir = new THREE.Vector3(0, 1, 0);
+  private stormU: CloudU = { lit: { value: new THREE.Color() }, shade: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1600 } };
   private boltMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#dff4ff').multiplyScalar(3), fog: false });
 
   constructor(scene: THREE.Scene, boxes: Box[], peak: THREE.Vector3, quality: 'low' | 'high') {
@@ -88,7 +92,7 @@ export class SkyExtras {
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
     this.deckU = {
       dens: { value: tex }, th: { value: 0.5 }, lit: { value: new THREE.Color() }, shade: { value: new THREE.Color() }, sunDir: { value: this.sunDir },
-      fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1600 }, time: { value: 0 }, halfW: { value: DECK_HALF }, top: { value: 1 },
+      fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1600 }, time: { value: 0 }, halfW: { value: DECK_HALF }, top: { value: 1 }, real: { value: 0 },
     };
     const vs = `uniform sampler2D dens; uniform float th; uniform float halfW; uniform float top; uniform float time; varying vec3 vW; varying float vD;
       void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vec2 uv = (w.xz + halfW) / (2.0 * halfW) + vec2(time * 0.0016, 0.0);
@@ -96,7 +100,7 @@ export class SkyExtras {
         // the sea of clouds bulges up into soft domes; the underside stays flat
         w.y += top * max(0.0, d - th) * 70.0;
         vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
-    const fs = `uniform sampler2D dens; uniform float th; uniform float halfW; uniform float top; uniform float time; uniform vec3 lit; uniform vec3 shade; uniform vec3 sunDir; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; varying vec3 vW; varying float vD;
+    const fs = `uniform float real; uniform sampler2D dens; uniform float th; uniform float halfW; uniform float top; uniform float time; uniform vec3 lit; uniform vec3 shade; uniform vec3 sunDir; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; varying vec3 vW; varying float vD;
       void main(){
         vec2 uv = (vW.xz + halfW) / (2.0 * halfW) + vec2(time * 0.0016, 0.0);
         float d = texture2D(dens, uv).r;
@@ -114,9 +118,17 @@ export class SkyExtras {
           // underside: grey, brighter towards the gaps
           c = mix(shade * 0.9, mix(shade, lit, 0.5), 1.0 - smoothstep(th, th + 0.2, d));
         }
+        float f = smoothstep(fogNear, fogFar * 1.6, length(vW - cameraPosition));
+        if (real > 0.5) {
+          // realistic: soft wispy edges broken up by the fine detail of the map, no ink line
+          float fine = texture2D(dens, uv * 6.0 + time * 0.002).r;
+          float a = smoothstep(th, th + 0.22, d + (fine - 0.5) * 0.12);
+          c = mix(c, lit, 0.25) * (0.92 + fine * 0.14);
+          gl_FragColor = vec4(mix(c, fogC, f * 0.85), a * 0.9);
+          return;
+        }
         // comic ink edge round the gaps
         c *= 1.0 - (1.0 - smoothstep(th, th + 0.012, d)) * 0.35;
-        float f = smoothstep(fogNear, fogFar * 1.6, length(vW - cameraPosition));
         gl_FragColor = vec4(mix(c, fogC, f * 0.85), 1.0);
       }`;
     const seg = quality === 'low' ? 110 : 170;
@@ -151,14 +163,20 @@ export class SkyExtras {
     for (const [ang, r] of [[2.45, 790], [-0.9, 845]] as const) {
       const g = new THREE.Group();
       const cloudMat = new THREE.MeshLambertMaterial({ color: '#545c6c', emissive: new THREE.Color(0) });
-      const lump = new THREE.IcosahedronGeometry(1, 1);
+      const lump = new THREE.IcosahedronGeometry(1, 3);
+      const lumps: THREE.Mesh[] = [];
+      const bb = cloudBillboards(24, this.stormU, { dark: 0.85 });
+      bb.visible = false; g.add(bb);
+      const bm = new THREE.Matrix4(), bq = new THREE.Quaternion();
       for (let i = 0; i < 12; i++) {
         const a = (i / 12) * Math.PI * 2, rr = 25 + (i % 3) * 22;
         const m = new THREE.Mesh(lump, cloudMat);
         const s = 34 + ((i * 37) % 20);
         m.scale.set(s * 1.3, s * 0.8, s);
         m.position.set(Math.cos(a) * rr, 175 + ((i * 13) % 40), Math.sin(a) * rr);
-        g.add(m);
+        g.add(m); lumps.push(m);
+        bb.setMatrixAt(i, bm.compose(m.position, bq, new THREE.Vector3(s * 4, s * 3, 1)));
+        bb.setMatrixAt(i + 12, bm.compose(m.position.clone().multiplyScalar(0.6).setY(m.position.y - 25), bq, new THREE.Vector3(s * 3.4, s * 2.4, 1)));
       }
       const curtain = new THREE.ShaderMaterial({
         transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { time: { value: 0 } },
@@ -173,7 +191,7 @@ export class SkyExtras {
       const cyl = new THREE.Mesh(new THREE.CylinderGeometry(62, 80, 180, 28, 1, true).translate(0, 90, 0), curtain);
       g.add(cyl);
       this.group.add(g);
-      this.storms.push({ g, ang, r, cloudMat, curtain, next: 2 + Math.random() * 4, bolt: null, boltT: 0 });
+      this.storms.push({ g, lumps, bb, ang, r, cloudMat, curtain, next: 2 + Math.random() * 4, bolt: null, boltT: 0 });
     }
     // ---------------- a rainbow beside the first storm, facing the islands
     this.rainbowMat = new THREE.ShaderMaterial({
@@ -256,6 +274,15 @@ export class SkyExtras {
     (this.deckU.fogC.value as THREE.Color).set(p.fog); this.deckU.fogNear.value = p.fogNear; this.deckU.fogFar.value = p.fogFar;
     this.th = p.rain ? 0.3 : this.night ? 0.44 : 0.4;
     this.deckU.th.value = this.th;
+    this.deckU.real.value = envLook.real ? 1 : 0;
+    for (const m of [this.deckTop.material, this.deckBot.material] as THREE.ShaderMaterial[]) {
+      m.uniforms.real.value = this.deckU.real.value;
+      if (m.transparent !== envLook.real) { m.transparent = envLook.real; m.needsUpdate = true; }
+    }
+    // the rock arch: photo stone in the realistic look
+    this.arch.traverse((o) => { const m = o as THREE.Mesh; if (!m.isMesh) return; m.userData.toon ??= m.material; m.material = envLook.real ? rockMaterial() : m.userData.toon;
+      if (!m.userData.flatGeo) { m.userData.flatGeo = m.geometry; const g = m.geometry.clone(); g.deleteAttribute('normal'); for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k); m.userData.smoothGeo = mergeVertices(g, 0.05); m.userData.smoothGeo.computeVertexNormals(); }
+      m.geometry = envLook.real ? m.userData.smoothGeo : m.userData.flatGeo; });
     ((this.deckBot.material as THREE.ShaderMaterial).uniforms.th).value = this.th;
     // sunbeams on clear days only, slanted away from the sun
     const beams = !p.rain && !this.night && p.sunSize > 0;
@@ -266,7 +293,10 @@ export class SkyExtras {
       ((r.material as THREE.ShaderMaterial).uniforms.k).value = p.elev < 0.3 ? 1.1 : 1.6;
     }
     this.rainbow.visible = !p.rain && !this.night;
-    this.rainbowMat.uniforms.k.value = p.elev < 0.12 ? 0.7 : 1;
+    this.rainbowMat.uniforms.k.value = (p.elev < 0.12 ? 0.7 : 1) * (envLook.real ? 0.3 : 1);
+    (this.stormU.lit.value).set(p.cloud); (this.stormU.shade.value).set(p.cloudShade); this.stormU.sunDir.value.copy(sunDir);
+    (this.stormU.fogC.value).set(p.fog); this.stormU.fogNear.value = p.fogNear; this.stormU.fogFar.value = p.fogFar;
+    for (const s of this.storms) { s.bb.visible = envLook.real; for (const m of s.lumps) m.visible = !envLook.real; }
     for (const s of this.storms) s.cloudMat.color.set(this.night ? '#3a4260' : p.rain ? '#5c6474' : '#7a8292');
     (this.emberGlow.material as THREE.SpriteMaterial).opacity = this.night ? 0.9 : 0.45;
   }
@@ -292,7 +322,7 @@ export class SkyExtras {
       if (s.bolt) {
         s.boltT -= dt;
         (s.bolt.material as THREE.MeshBasicMaterial).opacity = Math.max(0, s.boltT / 0.25);
-        if (s.boltT <= 0) { s.bolt.removeFromParent(); s.bolt.geometry.dispose(); s.bolt = null; s.cloudMat.emissive.setRGB(0, 0, 0); }
+        if (s.boltT <= 0) { s.bolt.removeFromParent(); s.bolt.geometry.dispose(); s.bolt = null; s.cloudMat.emissive.setRGB(0, 0, 0); (s.bb.material as THREE.ShaderMaterial).uniforms.flash.value = 0; }
       }
       if (s.next <= 0) {
         s.next = 3 + Math.random() * 6;
@@ -303,7 +333,7 @@ export class SkyExtras {
         const geo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.1), 40, 1.1, 4, false);
         s.bolt = new THREE.Mesh(geo, this.boltMat.clone()); (s.bolt.material as THREE.MeshBasicMaterial).transparent = true;
         s.g.add(s.bolt); s.boltT = 0.25;
-        s.cloudMat.emissive.set('#9fb4ff').multiplyScalar(0.6);
+        s.cloudMat.emissive.set('#9fb4ff').multiplyScalar(0.6); (s.bb.material as THREE.ShaderMaterial).uniforms.flash.value = 0.5;
         const dist = cam.position.distanceTo(s.g.position);
         const far = Math.min(1, dist / 1400);
         this.flashReq = Math.max(this.flashReq, 0.08 + (1 - far) * 0.3);

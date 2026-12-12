@@ -159,13 +159,14 @@ void main(){
   c = max(c, 0.0);
   if (real > 0.5) {
     // filmic: ACES curve, a touch of contrast, cool shadows and warm highlights, fine grain
-    vec3 x = c * 0.84;
+    vec3 x = c * 1.02;
     c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-    c = c * c * (3.0 - 2.0 * c) * 0.35 + c * 0.65;
+    c = c * c * (3.0 - 2.0 * c) * 0.2 + c * 0.8;
+    c = pow(c, vec3(0.94));
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, c * vec3(0.93, 1.0, 1.07), (1.0 - smoothstep(0.0, 0.45, lum)) * 0.5);
     c = mix(c, c * vec3(1.05, 1.0, 0.94), smoothstep(0.55, 1.0, lum) * 0.5);
-    c = mix(vec3(lum), c, 1.18);
+    c = mix(vec3(lum), c, 1.06);
     c += (hash2(gl_FragCoord.xy + fract(time) * 91.0) - 0.5) * 0.018;
   } else {
     // soft shoulder so bright whites roll off instead of clipping hard
