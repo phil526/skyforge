@@ -269,7 +269,47 @@ def garden_dome():
     return finish('garden_dome', p)
 
 
-for fn in (sky_needle, stadium, ferris_stand, ferris_wheel, ferris_cab, rocket_monument, garden_dome):
+# ======================================================================= Rocket Tower (Version 25)
+def rocket_tower():
+    """Ronnie's own skyscraper in the middle of the city: a tall glass shaft, a landing pad sticking
+    out at 170 m with the lair door behind it, a big glowing emblem, a crown and a spire."""
+    p = [box('rt_plaza', (62, 62, 0.6), (0, 0, 0.3), 'concrete'), box('rt_plaza_rim', (63, 63, 0.3), (0, 0, 0.15), 'stone'),
+         box('rt_podium', (40, 40, 10), (0, 0, 5.6), 'win_glass'), box('rt_podium_roof', (41.5, 41.5, 1.0), (0, 0, 11.1), 'navy'),
+         box('rt_podium_band', (40.6, 40.6, 0.8), (0, 0, 1.4), 'white'),
+         box('rt_canopy', (16, 6, 0.6), (0, -23, 6.2), 'red'), box('rt_doors', (10, 0.4, 5), (0, -20.2, 3.1), 'glow')]
+    # the shaft: an eight-sided glass tower that narrows as it rises, white fins on its corners
+    p.append(C('rt_shaft', 15, 12, 160, 11.6, 'win_glass', 8))
+    p.append(C('rt_shaft2', 12, 10.5, 40, 171.6, 'win_glass', 8))
+    for k in range(8):
+        a = (k + 0.5) * 2 * PI / 8
+        for (r0, z0, r1, z1) in ((15.3, 11.6, 12.3, 171.6), (12.3, 171.6, 10.8, 211.6)):
+            p.append(beam(f'rt_fin{k}_{z0}', (math.cos(a) * r0, math.sin(a) * r0, z0), (math.cos(a) * r1, math.sin(a) * r1, z1), 0.6, 'white', 4))
+    for i, z in enumerate((51.6, 91.6, 131.6)):
+        r = 15 - 3 * (z - 11.6) / 160
+        p.append(C(f'rt_band{i}', r + 0.5, r + 0.5, 1.2, z, 'red', 8))
+        p.append(C(f'rt_glowband{i}', r + 0.6, r + 0.6, 0.3, z + 1.3, 'glow', 8))
+    # the landing pad sticks out towards the middle of town (Blender -y = game +z), with struts under it
+    p += [C('rt_pad', 11, 11, 1.0, 170, 'deck_grey', 28, y=-22), C('rt_pad_edge', 11.4, 11.4, 0.5, 169.8, 'white', 28, y=-22)]
+    p.append(torus('rt_pad_glow', 10.2, 0.28, (0, -22, 171.05), M('glow'), maj=32, mn=4))
+    p.append(torus('rt_pad_ring', 4.5, 0.22, (0, -22, 171.05), M('yellow'), maj=24, mn=4))
+    p.append(box('rt_pad_bridge', (8, 6, 1.0), (0, -12.5, 170.5), 'deck_grey'))
+    for sx in (-1, 1):
+        p.append(beam(f'rt_strut{sx}', (sx * 5, -11, 150), (sx * 4, -28, 169.8), 0.7, 'white', 5))
+        p.append(beam(f'rt_strut_b{sx}', (sx * 6, -11, 158), (sx * 7, -20, 169.8), 0.5, 'white', 5))
+    # the lair door behind the pad: a glowing frame round dark glass
+    p += [box('rt_door_frame', (7, 0.6, 7), (0, -11.2, 174.6), 'glow'), box('rt_door', (5.6, 0.7, 5.8), (0, -11.35, 174.2), 'dark')]
+    # a big glowing emblem high on the tower, then the crown, red top and spire with its beacon
+    p += [C('rt_emblem', 6.5, 6.5, 0.8, 0, 'orange', 24, y=-10.6, rot=(PI / 2, 0, 0)),
+          torus('rt_emblem_ring', 6.6, 0.45, (0, -11.1, 196), M('glow'), maj=28, mn=4, rot=(PI / 2, 0, 0)),
+          box('rt_emblem_bolt', (1.6, 0.6, 7.5), (0, -11.3, 196), 'white', rot=(0, 0.45, 0))]
+    p[-3].location.z = 196
+    p += [C('rt_crown', 10.5, 7.5, 14, 211.6, 'win_sky', 8), C('rt_crown_top', 8, 6, 2.5, 225.6, 'red', 8),
+          C('rt_crown_glow', 10.8, 10.8, 0.5, 211.4, 'glow', 8), C('rt_spire', 2.2, 0.3, 34, 228.1, 'white', 8)]
+    p.append(ell('rt_beacon', (1.0, 1.0, 1.0), (0, 0, 262.6), M('redlight'), segs=8, rings=6, flat=True))
+    return finish('rocket_tower', p, roof=[0, 171.0, 22.0])
+
+
+for fn in (sky_needle, stadium, ferris_stand, ferris_wheel, ferris_cab, rocket_monument, garden_dome, rocket_tower):
     fn()
     print('built', fn.__name__)
 

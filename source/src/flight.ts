@@ -352,9 +352,9 @@ export class Pilot {
   }
 
   /** start standing on the ground (after the walk-in): suit middle at p, camera handed over from the intro */
-  spawnStanding(p: THREE.Vector3, yaw: number, camPos: THREE.Vector3, camLook: THREE.Vector3) {
+  spawnStanding(p: THREE.Vector3, yaw: number, camPos: THREE.Vector3, camLook: THREE.Vector3, grace = 1.5) {
     this.pos.copy(p); this.yaw = yaw; this.pitch = 0; this.speed = 0; this.tilt = 0; this.bank = 0; this.vel.set(0, 0, 0);
-    this.graceT = 1.5; this.boostTank = 1; this.landed = true; this.landT = -1; this.walkV = 0; this.descending = false; this.liftT = 0;
+    this.graceT = grace; this.boostTank = 1; this.landed = true; this.landT = -1; this.walkV = 0; this.descending = false; this.liftT = 0;
     this.camPos.copy(camPos); this.camLook.copy(camLook); this.camPrev.copy(p);
   }
 
@@ -995,7 +995,8 @@ export class Pilot {
     this.pos.addScaledVector(this.wind, dt);
     }
     // world limits
-    const ground = Math.max(this.world.groundAt(this.pos.x, this.pos.z), 0);
+    const feetY = this.pos.y - 1.05 * this.scale;
+    const ground = Math.max(this.world.groundAt(this.pos.x, this.pos.z, feetY + 0.6), 0);
     const minY = ground + (1.05 + (this.landed ? SKATE_HOVER * this.skateK + Math.sin(this.t * 6) * 0.03 * this.skateK : 0)) * this.scale;
     this.onRoof = false;
     if (this.graceT <= 0) this.collide(boxes);
@@ -1008,7 +1009,7 @@ export class Pilot {
     // touch down on land or a roof when slow, low and not flying on (the sea is for hovering over)
     if (!this.landed) {
       const onGround = this.pos.y <= minY + 0.05 || this.onRoof;
-      const solid = this.onRoof || this.world.groundAt(this.pos.x, this.pos.z) > 0.3;
+      const solid = this.onRoof || this.world.groundAt(this.pos.x, this.pos.z, feetY + 0.6) > 0.3;
       this.landed = onGround && solid && this.speed < 4 && s.ly <= 0.1 && this.liftT <= 0 && (s.thrust < 0.1 || s.brake > 0.1);
     }
     if (!this.landed) this.airT += dt;
@@ -1422,12 +1423,12 @@ export class Pilot {
     // stay on the ground: drop down slopes and steps, the clamp below lifts up them
     this.pos.y -= 9 * dt;
     // let go of BOOST over the water: the suit stays up in a hover (FLY mode takes over)
-    if (sk < 0.5 && !this.onRoof && this.world.groundAt(this.pos.x, this.pos.z) <= 0.3) {
+    if (sk < 0.5 && !this.onRoof && this.world.groundAt(this.pos.x, this.pos.z, this.pos.y - 0.45 * this.scale) <= 0.3) {
       this.landed = false; this.liftT = 0.4; this.speed = Math.hypot(vx, vz); this.walkV = 0; this.walkS = 0; this.skateK = 0; this.skating = false; return;
     }
     // hover trail: dust thrown back off the ground (spray over the sea comes from the flight effects)
     const spd = Math.hypot(vx, vz);
-    if (sk > 0.3 && this.world.groundAt(this.pos.x, this.pos.z) > 0.3) {
+    if (sk > 0.3 && this.world.groundAt(this.pos.x, this.pos.z, this.pos.y - 0.45 * this.scale) > 0.3) {
       const n = Math.min(3, Math.floor(spd / 8 + Math.random() * 1.5));
       const gy = this.pos.y - (1.05 + SKATE_HOVER * sk) * sc;
       for (let i = 0; i < n; i++) this.dust.emit(new THREE.Vector3(this.pos.x + (Math.random() - 0.5) * 0.8, gy + 0.1, this.pos.z + (Math.random() - 0.5) * 0.8),
