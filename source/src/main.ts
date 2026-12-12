@@ -552,7 +552,7 @@ function openMissions() {
     b.dataset.sky = sk.id;
     skyBtns.push(b); items.push(b);
   }
-  el('div', 'skynote', '🌧️ Rain storms roll in after 20 minutes of flying, then clear up again', missionsSheet);
+  el('div', 'skynote', '🌧️ Every flight starts dry. A thunder storm rolls in 20 minutes in, then clears up again', missionsSheet);
   el('h3', '', 'START', missionsSheet);
   const introRow = el('div', 'skies', '', missionsSheet);
   const introBtns: HTMLElement[] = [];
@@ -1443,6 +1443,7 @@ function startFlight(id: MissionId, walk = false) {
   dressLook(flightSuit);
   flightSuit.soot = ws.suit.soot;
   flightSuit.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.ShaderMaterial).isShaderMaterial) m.castShadow = true; });
+  weatherT = 0; weatherWet = false; weatherBusy = false;
   world!.setSky(flightSky(id));
   jungle?.setSun(world!.env.sunDir);
   sfx.setRain(world!.env.p.rain);

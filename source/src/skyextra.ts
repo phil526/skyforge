@@ -77,6 +77,8 @@ export class SkyExtras {
   private carrierP = new THREE.Vector3(-330, -2, 60);
   private t = 0;
   private night = 0;
+  /** Version 27: the storms out at sea (and their lightning) only come with the rain, 20 minutes into a flight */
+  private wet = false;
   private sunDir = new THREE.Vector3(0, 1, 0);
   private stormU: CloudU = { lit: { value: new THREE.Color() }, shade: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1600 } };
   private boltMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#dff4ff').multiplyScalar(3), fog: false });
@@ -266,6 +268,7 @@ export class SkyExtras {
       }
     }
     for (const s of this.storms) {
+      if (!this.wet) continue;
       const dx = p.x - s.g.position.x, dz = p.z - s.g.position.z;
       const r = Math.hypot(dx, dz);
       if (r < 90 && p.y > 140 && p.y < 230) best = Math.max(best, Math.min(1, (90 - r) / 40) * 0.9);
@@ -276,6 +279,8 @@ export class SkyExtras {
   setSky(p: SkyPreset, sunDir: THREE.Vector3) {
     this.sunDir.copy(sunDir);
     this.night = p.night || 0;
+    this.wet = !!p.rain;
+    for (const st of this.storms) st.g.visible = this.wet;
     (this.deckU.lit.value as THREE.Color).set(p.cloud); (this.deckU.shade.value as THREE.Color).set(p.cloudShade);
     (this.deckU.fogC.value as THREE.Color).set(p.fog); this.deckU.fogNear.value = p.fogNear; this.deckU.fogFar.value = p.fogFar;
     this.th = p.rain ? 0.3 : this.night ? 0.44 : 0.4;
@@ -330,7 +335,7 @@ export class SkyExtras {
         (s.bolt.material as THREE.MeshBasicMaterial).opacity = Math.max(0, s.boltT / 0.25);
         if (s.boltT <= 0) { s.bolt.removeFromParent(); s.bolt.geometry.dispose(); s.bolt = null; s.cloudMat.emissive.setRGB(0, 0, 0); (s.bb.material as THREE.ShaderMaterial).uniforms.flash.value = 0; }
       }
-      if (s.next <= 0) {
+      if (s.next <= 0 && this.wet) {
         s.next = 3 + Math.random() * 6;
         const a = Math.random() * 6.28, rr = Math.random() * 45;
         const pts: THREE.Vector3[] = [];
@@ -408,7 +413,7 @@ export class SkyExtras {
     // through the arch: inside the opening in the arch's own frame
     const loc = this.arch.worldToLocal(p.clone());
     if (Math.abs(loc.x) < 14 && loc.y > 0 && loc.y < 29 && Math.abs(loc.z) < 6) return 'arch';
-    for (const s of this.storms) if (Math.hypot(p.x - s.g.position.x, p.z - s.g.position.z) < 160) return 'storm';
+    if (this.wet) for (const s of this.storms) if (Math.hypot(p.x - s.g.position.x, p.z - s.g.position.z) < 160) return 'storm';
     if (this.rainbow.visible) {
       const l = this.rainbow.worldToLocal(p.clone());
       const r = Math.hypot(l.x, l.y);
