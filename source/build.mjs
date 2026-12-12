@@ -18,7 +18,7 @@ const audioBank = {
 };
 const r = await esbuild.build({
   entryPoints: ['src/main.ts'], bundle: true, minify: true, format: 'iife', write: false, target: 'es2020',
-  loader: { '.glb': 'base64' }, legalComments: 'none', plugins: [audioBank],
+  loader: { '.glb': 'base64', '.webp': 'dataurl', '.jpg': 'dataurl' }, legalComments: 'none', plugins: [audioBank],
 });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const html = fs.readFileSync('index.template.html', 'utf8').replace('/*BUNDLE*/', () => js);

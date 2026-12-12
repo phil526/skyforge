@@ -84,6 +84,8 @@ export interface SuitMats {
 
 /** Version 17: realistic look (smooth light, no ink outlines) or the comic look */
 export const suitLook = { real: true };
+/** 1 in the realistic look: painted-metal light on the armour instead of comic highlights */
+export const suitRealU = { value: 1 };
 /** shared clock for suit shaders (visor glint, flame flicker) */
 export const suitTime = { value: 0 };
 /** glow colours are pushed above 1.0 so the bloom pass makes them shine */
@@ -175,11 +177,12 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
     sh.uniforms.uPrev = { value: m.userData.prev };
     sh.uniforms.uTime = suitTime;
     sh.uniforms.uSkyTop = suitEnv.top; sh.uniforms.uSkyHor = suitEnv.hor; sh.uniforms.uSkyGnd = suitEnv.gnd;
+    sh.uniforms.uReal = suitRealU;
     Object.assign(sh.uniforms, look);
     sh.vertexShader = 'varying float vWY; varying vec3 vLP; varying vec3 vLN; varying vec3 vRP; uniform mat4 uRootInv;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
       vec4 sfW = modelMatrix * vec4(transformed, 1.0); vWY = sfW.y; vRP = (uRootInv * sfW).xyz; vLP = transformed; vLN = objectNormal;`);
     sh.fragmentShader = `uniform float uGloss; uniform float uSweepY; uniform vec3 uPrev; uniform float uTime; uniform vec3 uSkyTop; uniform vec3 uSkyHor; uniform vec3 uSkyGnd;
-      uniform float uFinish; uniform float uSoot; uniform float uWet; uniform float uCleanY; uniform vec3 uGlowC; uniform float uBoost; uniform float uDetail;
+      uniform float uFinish; uniform float uSoot; uniform float uWet; uniform float uCleanY; uniform vec3 uGlowC; uniform float uBoost; uniform float uDetail; uniform float uReal;
       varying float vWY; varying vec3 vLP; varying vec3 vLN; varying vec3 vRP;
       ${SUIT_GLSL}\n` + sh.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -209,8 +212,30 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
         float g = uGloss * (1.0 - fMatte * 0.85) * (1.0 - soot * 0.9) * (1.0 + uWet * 0.6) * mix(1.0, 0.7, carb);
         vec3 Lk = normalize(vec3(0.45, 0.8, 0.5));
         float sp = pow(max(dot(Nv, normalize(Lk + Vv)), 0.0), mix(70.0, 140.0, fChrome));
-        outgoingLight += vec3(1.0) * smoothstep(0.5, 0.56, sp) * 0.75 * g;
+        outgoingLight += vec3(1.0) * smoothstep(0.5, 0.56, sp) * 0.75 * g * (1.0 - uReal);
         vec3 Rv = reflect(-Vv, Nv);
+        if (uReal > 0.5) {
+          // realistic: painted metal under a clear coat. The real sun's highlight (sharp coat + broad metal),
+          // sky reflected by the viewing angle, edge wear and a little grime in the low parts.
+          #if NUM_DIR_LIGHTS > 0
+            vec3 Ls = directionalLights[0].direction; vec3 Lc = directionalLights[0].color;
+          #else
+            vec3 Ls = Lk; vec3 Lc = vec3(1.0);
+          #endif
+          vec3 Hs = normalize(Ls + Vv);
+          float nh = max(dot(Nv, Hs), 0.0), nl = max(dot(Nv, Ls), 0.0);
+          float coat = pow(nh, mix(220.0, 600.0, fChrome)) * mix(1.6, 3.5, fChrome);
+          float broad = pow(nh, 24.0) * 0.12;
+          outgoingLight += Lc * nl * (coat + broad * (1.0 + fChrome * 2.0)) * g * (1.0 - fMatte * 0.8);
+          vec3 Rw2 = inverseTransformDirection(Rv, viewMatrix);
+          float f0 = mix(0.04, 0.6, fChrome);
+          float frs = f0 + (1.0 - f0) * pow(1.0 - max(dot(Nv, Vv), 0.0), 5.0);
+          vec3 skyR = sfSky(Rw2, uSkyTop, uSkyHor, uSkyGnd, 0.0);
+          outgoingLight = mix(outgoingLight, outgoingLight * (1.0 - frs * 0.5) + skyR * frs * 0.75, g * (1.0 - fMatte * 0.7) * (1.0 - fChrome));
+          float wear = smoothstep(0.62, 0.8, sfN(vLP * 38.0) * 0.6 + sfN(vLP * 120.0) * 0.4) * (1.0 - fChrome);
+          outgoingLight = mix(outgoingLight, outgoingLight * 0.55 + vec3(0.25, 0.26, 0.28) * nl, wear * 0.35 * ${kind === 0 ? '1.0' : '0.3'});
+          outgoingLight *= 0.86 + 0.14 * smoothstep(0.2, 1.4, vRP.y);
+        }
         vec3 Rw = inverseTransformDirection(Rv, viewMatrix);
         float fr = pow(1.0 - max(dot(Nv, Vv), 0.0), 3.0);
         vec3 sky = sfSky(Rw, uSkyTop, uSkyHor, uSkyGnd, fChrome);
@@ -222,11 +247,12 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
         chromeC = mix(chromeC * 0.4, chromeC * 1.2, streak);
         chromeC += vec3(0.9) * (1.0 - smoothstep(0.0, 0.025, abs(Rw.y - 0.015)));
         outgoingLight = mix(outgoingLight, outgoingLight * 0.25 + chromeC, fChrome * (1.0 - soot * 0.8));
-        outgoingLight += sky * diffuseColor.rgb * (0.12 + 0.4 * fr) * g * (1.0 - fChrome) * (1.0 - fMatte);
+        float comic = 1.0 - uReal;
+        outgoingLight += sky * diffuseColor.rgb * (0.12 + 0.4 * fr) * g * (1.0 - fChrome) * (1.0 - fMatte) * comic;
         float band = smoothstep(-0.05, 0.05, Rv.y) - smoothstep(0.18, 0.3, Rv.y);
-        outgoingLight += diffuseColor.rgb * band * 0.22 * g + vec3(0.12) * smoothstep(0.35, 0.6, Rv.y) * g;
+        outgoingLight += (diffuseColor.rgb * band * 0.22 * g + vec3(0.12) * smoothstep(0.35, 0.6, Rv.y) * g) * comic;
         float rim = pow(1.0 - max(dot(Nv, Vv), 0.0), 3.0);
-        outgoingLight += mix(vec3(0.55, 0.8, 1.0), uSkyHor, 0.4) * smoothstep(0.45, 0.6, rim) * 0.35 * g;
+        outgoingLight += mix(vec3(0.55, 0.8, 1.0), uSkyHor, 0.4) * smoothstep(0.45, 0.6, rim) * 0.35 * g * comic;
         // rain: streaks running down the plates
         float col = floor(vLP.x * 45.0 + vLP.z * 31.0);
         float drip = smoothstep(0.9, 1.0, fract(vLP.y * 5.0 + uTime * (0.5 + sfH(vec3(col, 1.0, 2.0)) * 0.6) + sfH(vec3(col, 3.0, 4.0))));
@@ -244,7 +270,7 @@ function shiny(m: THREE.MeshToonMaterial, gloss: number, sweepY: { value: number
       }
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'shiny15_' + gloss + '_' + kind;
+  m.customProgramCacheKey = () => 'shiny18_' + gloss + '_' + kind;
   return m;
 }
 

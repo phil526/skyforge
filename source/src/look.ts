@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { worldToonGrad } from './props';
 import { wsToonG } from './wsprops';
 import { toonG } from './missions';
-import { toonGradient, suitLook } from './suit';
+import { toonGradient, suitLook, suitRealU } from './suit';
+import { fxSoft } from './fx';
 
 // Version 17: the realistic look (default) or the comic look (a switch in the pause menu).
 // The toon materials light through a 3-step ramp; in the realistic look the ramp turns smooth and filtered,
@@ -21,6 +22,8 @@ function setGrad(t: THREE.DataTexture, real: boolean) {
 
 export function applyLook(real: boolean, renderer: THREE.WebGLRenderer) {
   suitLook.real = real;
+  suitRealU.value = real ? 1 : 0;
+  fxSoft.value = real ? 1 : 0;
   realU.value = real ? 1 : 0;
   for (const t of [worldToonGrad, wsToonG, toonG, toonGradient()]) setGrad(t, real);
   renderer.shadowMap.type = real ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;

@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { dequantize } from './gltfq';
 import glbB64 from '../assets/models/q/pilot.glb';
 import jointsJson from '../assets/models/pilot_joints.json';
-import { Suit, POSES, Pose } from './suit';
+import { Suit, POSES, Pose, suitLook } from './suit';
 import { World } from './world';
 import { input } from './input';
 import { sfx } from './audio';
@@ -143,8 +143,13 @@ export class WalkIn {
     const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const door = world.hangarDoor;
     this.suitAt = new THREE.Vector3(door.x, 0, door.z).addScaledVector(fwd, 9);
-    this.suitAt.y = Math.max(0, world.groundAt(this.suitAt.x, this.suitAt.z));
     this.kidPos = new THREE.Vector3(door.x, 0, door.z).addScaledVector(fwd, -1.5);
+    // realistic look: the suit waits a little way down a jungle trail and Ronnie walks along it (like the clip)
+    if (suitLook.real) {
+      const tr = world.trail;
+      this.yaw = tr.yaw; this.suitAt.copy(tr.suit); this.kidPos.copy(tr.start);
+    }
+    this.suitAt.y = Math.max(0, world.groundAt(this.suitAt.x, this.suitAt.z));
     this.kidPos.y = Math.max(0, world.groundAt(this.kidPos.x, this.kidPos.z));
     this.kidYaw = this.yaw; this.camYaw = this.yaw;
     scene.add(this.kid.root);
