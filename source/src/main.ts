@@ -95,6 +95,41 @@ let seenShow = store.get<number>('shows', 0);
 type IntroMode = 'walk' | 'show' | 'off';
 let introMode = store.get<IntroMode>('intro', 'walk');
 let walkin: WalkIn | null = null;
+// Version 25: doors home. Walk (or come in low and slow) through the hangar door or the Rocket Tower's lair door
+// to go back to the workshop; leaving through the tower lair starts the next free flight on the tower's pad.
+let launchFrom: 'hangar' | 'tower' = 'hangar';
+const doors: { id: 'hangar' | 'tower'; p: THREE.Vector3; armed: boolean; marker: THREE.Group }[] = [];
+let doorT = -1;
+function doorMarker(text: string, p: THREE.Vector3) {
+  const g = new THREE.Group(); g.position.copy(p);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(3.2, 4.2, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#40f2ff', transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  ring.position.y = 0.15; g.add(ring);
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128; const c = cv.getContext('2d')!;
+  c.fillStyle = 'rgba(16,28,60,.85)'; c.beginPath(); c.roundRect(8, 8, 496, 112, 40); c.fill();
+  c.strokeStyle = '#40f2ff'; c.lineWidth = 8; c.stroke();
+  c.fillStyle = '#ffffff'; c.font = 'italic 900 58px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(text, 256, 68);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, transparent: true })); sp.scale.set(8, 2, 1); sp.position.y = 5.5; g.add(sp);
+  return g;
+}
+function doorStep(dt: number) {
+  if (!pilot || !world || walkin || screen !== 'flight' || doorT === -2) return;
+  for (const d of doors) {
+    const ring = d.marker.children[0] as THREE.Mesh;
+    ring.scale.setScalar(1 + Math.sin(performance.now() * 0.004) * 0.08);
+    (ring.material as THREE.MeshBasicMaterial).opacity = d.armed ? 0.75 : 0.25;
+    if (doorT >= 0) continue;
+    const P = pilot.pos, dist = Math.hypot(P.x - d.p.x, P.z - d.p.z), up = P.y - 1.05 * scale - d.p.y;
+    if (dist > 20) d.armed = true;
+    if (d.armed && dist < 4.6 && up < 3 && up > -2 && pilot.speed < 14) {
+      doorT = 0.6; launchFrom = d.id; d.armed = false;
+      pilot.word(d.id === 'hangar' ? 'HOME TO THE HANGAR!' : 'INTO THE LAIR!', P.clone().add(new THREE.Vector3(0, 2.5 * scale, 0)), { size: 40, fill: '#bff9ff', burst: '#1fd8ff' }, true);
+      sfx.whoosh(); sfx.chime([523, 784, 1047], 0.08, 0.14);
+    }
+  }
+  // leave the flight after this frame has finished (the rest of the frame still uses the suit)
+  if (doorT >= 0) { doorT -= dt; if (doorT < 0) { doorT = -2; setTimeout(() => { doorT = -1; if (screen === 'flight') endFlight(); }, 0); } }
+}
 let realLook = store.get<string>('look', 'real') !== 'comic';
 let grass: Grass | null = null;
 let jungle: Jungle | null = null;
@@ -1160,6 +1195,13 @@ function ensureWorld() {
   grass = new Grass(flightScene, quality, world.launchDir);
   jungle = new Jungle(flightScene, quality, world.launchDir, world.trail.pts);
   world.setReal(realLook);
+  {
+    const hd = world.hangarDoor.clone(); hd.y = world.groundAt(hd.x, hd.z);
+    doors.push({ id: 'hangar', p: hd, armed: false, marker: doorMarker('HANGAR', hd) });
+    const L = world.cityLife.lair;
+    if (L) doors.push({ id: 'tower', p: L.door.clone(), armed: false, marker: doorMarker('LAIR', L.door) });
+    for (const d of doors) flightScene.add(d.marker);
+  }
 }
 
 function startFlight(id: MissionId, walk = false) {
@@ -1179,6 +1221,14 @@ function startFlight(id: MissionId, walk = false) {
   { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : realLook ? '#3b4a2c' : '#3e5560'); }
   pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
   pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
+  const L = world!.cityLife.lair;
+  if (launchFrom === 'tower' && id === 'free' && L) {
+    // out of the lair door onto the tower's landing pad, looking out over the city
+    walk = false;
+    const at = L.pad.clone().add(new THREE.Vector3(0, 1.05 * scale + 0.1, 0));
+    pilot.spawnStanding(at, 0, at.clone().add(new THREE.Vector3(0, 3 * scale, -7)), at.clone().add(new THREE.Vector3(0, 0, 10)), 0);
+  }
+  doorT = -1; for (const d of doors) d.armed = false;
   pilot.chud = chud; chud.clear();
   if (walk) walkin = new WalkIn(flightScene, flightSuit, world!, flightCam, scale);
   mission = new Mission(id, world!, flightScene, pilot);
@@ -1449,6 +1499,7 @@ function step(dt: number) {
     if (screen === 'flight' || screen === 'results') {
       pilot.fire(screen === 'flight' && input.state.fire);
       pilot.update(dt, world.boxes);
+      if (screen === 'flight') doorStep(dt);
       { const fs = flightSuit!;
         if (screen === 'flight' && !pilot.landed) fs.soot = Math.min(1, fs.soot + dt * (0.003 + (pilot.boosting ? 0.014 : 0)));
         fs.wet += ((world.env.p.rain ? 1 : 0) - fs.wet) * (1 - Math.exp(-dt * (world.env.p.rain ? 0.25 : 0.05))); }

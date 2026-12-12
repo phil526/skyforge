@@ -5,7 +5,7 @@ import { Sea } from './sea';
 import { Life } from './life';
 import { prop, propBox, propParts, worldToonGrad, setWindowGlow } from './props';
 import { SkyExtras } from './skyextra';
-import { buildCity, inCityArea, cityLand, CITY_C1, City } from './city';
+import { buildCity, inCityArea, cityLand, CITY_C1, CITY_Y, City } from './city';
 import { cloudBillboards } from './cloudsprite';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { River, riverCarve, riverInfo, RIVER_CENTRE } from './river';
@@ -125,7 +125,8 @@ export interface World {
   setSky(id: SkyId, force?: boolean): void;
   /** 0..1: how deep inside a cloud a point is */
   cloudAt(p: THREE.Vector3): number;
-  groundAt(x: number, z: number): number;
+  /** ground height; pass the feet height y so a slip road overhead does not count when you are under it */
+  groundAt(x: number, z: number, y?: number): number;
   lighthouse: THREE.Vector3;
   boat: THREE.Vector3;
   peak: THREE.Vector3;
@@ -439,7 +440,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
 
   // --- Harbour City (src/city.ts): street grid, Blender towers, traffic and people
   const cityC = CITY_C1.clone();
-  const city = buildCity(group, quality, terrainHeight, collide, rooftops, R, new THREE.Vector3(250, 0, -210));
+  const city = buildCity(group, quality, terrainHeight, collide, rooftops, R, new THREE.Vector3(250, 0, -210), [new THREE.Vector3(304, 0, -262)]);
   const towerBoxes = city.towerBoxes;
   rooftops.sort((a, b) => b.y - a.y);
   // neon signs on the towers (made-up shop names), glowing brighter at night
@@ -504,6 +505,102 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       boxes.push({ min: new THREE.Vector3(p.x - 8, deckY - 1, p.z - 8), max: new THREE.Vector3(p.x + 8, deckY + 1, p.z + 8) });
     }
   }
+
+  // --- Version 25: slip roads join the bridge to the hangar road and down into the city's streets
+  const ramp: { x: number; z: number; y: number }[] = [];
+  {
+    const d = bB.clone().sub(bA).normalize(), mid = bA.clone().add(bB).multiplyScalar(0.5), HALF = 94.5, TOP = deckY + 1.13;
+    const eA = mid.clone().addScaledVector(d, -HALF), eB = mid.clone().addScaledVector(d, HALF);
+    const pA = eA.clone().addScaledVector(d, -80);
+    const node = new THREE.Vector3(323, 0, -281);   // the city junction the road lands at (on the street grid)
+    // the centre line, sampled every 2 m: hangar apron -> bend -> down the home slip road -> bridge -> down into the city
+    const ctrl = [new THREE.Vector3(32, 0, -4), new THREE.Vector3(44, 0, -19), new THREE.Vector3(56, 0, -33), pA, eA, eB, node];
+    const line: THREE.Vector3[] = [];
+    // round off the corners a little (Chaikin) on the home end, keep the straight parts straight
+    let pts = ctrl.slice(0, 4);
+    for (let it = 0; it < 3; it++) { const n: THREE.Vector3[] = [pts[0]]; for (let i = 0; i < pts.length - 1; i++) { n.push(pts[i].clone().lerp(pts[i + 1], 0.25), pts[i].clone().lerp(pts[i + 1], 0.75)); } n.push(pts[pts.length - 1]); pts = n; }
+    pts = [...pts, eA, eB, node];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], L = a.distanceTo(b), n = Math.max(1, Math.round(L / 2));
+      for (let k = 0; k < n; k++) line.push(a.clone().lerp(b, k / n));
+    }
+    line.push(node.clone());
+    const sm = (u: number) => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); };
+    const yA = terrainHeight(pA.x, pA.z) + 0.12, dAB = eA.distanceTo(pA), dBN = eB.distanceTo(node);
+    for (const p of line) {
+      const along = p.clone().sub(mid).dot(d);
+      const onLine = Math.abs((p.x - mid.x) * d.z - (p.z - mid.z) * d.x) < 0.5;
+      let y: number;
+      if (onLine && along >= -HALF && along <= HALF) y = TOP;
+      else if (onLine && along < -HALF && along >= -HALF - dAB - 0.5) y = yA + (TOP - yA) * sm(1 - (-HALF - along) / dAB);
+      else if (along > HALF) y = TOP + (CITY_Y + 0.06 - TOP) * sm((along - HALF) / dBN);
+      else y = terrainHeight(p.x, p.z) + 0.12;
+      ramp.push({ x: p.x, z: p.z, y });
+    }
+    // the meshes: deck, asphalt, centre dashes, rails and pillars where it is up in the air (not on the bridge span itself)
+    const deckP: number[] = [], roadP: number[] = [], sideP: number[] = [], railP: number[] = [], dashP: number[] = [], lineP: number[] = [];
+    const quad = (arr: number[], a: number[], b: number[], c: number[], e: number[]) => arr.push(...a, ...b, ...c, ...a, ...c, ...e);
+    const pillars: THREE.Matrix4[] = [];
+    let lastPillar = -99, sAcc = 0;
+    for (let i = 0; i < ramp.length - 1; i++) {
+      const p = ramp[i], q = ramp[i + 1];
+      const mx = (p.x + q.x) / 2, mz = (p.z + q.z) / 2;
+      const along = (mx - mid.x) * d.x + (mz - mid.z) * d.z;
+      const onSpan = Math.abs((mx - mid.x) * d.z - (mz - mid.z) * d.x) < 0.5 && Math.abs(along) < HALF;
+      const dx = q.x - p.x, dz = q.z - p.z, L = Math.hypot(dx, dz) || 1;
+      sAcc += L;
+      if (onSpan) continue;
+      // side vector, using the neighbours so the joins line up
+      const side = (k: number) => { const a = ramp[Math.max(0, k - 1)], b = ramp[Math.min(ramp.length - 1, k + 1)]; const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1; return [tz / tl, -tx / tl]; };
+      const [px, pz] = side(i), [qx, qz] = side(i + 1);
+      const at = (o: { x: number; y: number; z: number }, sx: number, sz: number, w: number, dy = 0) => [o.x + sx * w, o.y + dy, o.z + sz * w];
+      const up = Math.max(p.y - terrainHeight(p.x, p.z), q.y - terrainHeight(q.x, q.z));
+      quad(roadP, at(p, px, pz, -4.8, 0.03), at(q, qx, qz, -4.8, 0.03), at(q, qx, qz, 4.8, 0.03), at(p, px, pz, 4.8, 0.03));
+      quad(deckP, at(p, px, pz, -7, 0), at(q, qx, qz, -7, 0), at(q, qx, qz, 7, 0), at(p, px, pz, 7, 0));
+      for (const w of [-4.5, 4.5]) quad(lineP, at(p, px, pz, w - 0.12, 0.05), at(q, qx, qz, w - 0.12, 0.05), at(q, qx, qz, w + 0.12, 0.05), at(p, px, pz, w + 0.12, 0.05));
+      if (Math.floor(sAcc / 4) % 2 === 0) quad(dashP, at(p, px, pz, -0.15, 0.05), at(q, qx, qz, -0.15, 0.05), at(q, qx, qz, 0.15, 0.05), at(p, px, pz, 0.15, 0.05));
+      if (up > 0.6) {
+        for (const w of [-7, 7]) {
+          quad(sideP, at(p, px, pz, w, 0), at(q, qx, qz, w, 0), at(q, qx, qz, w, -2), at(p, px, pz, w, -2));
+          quad(railP, at(p, px, pz, w * 0.98, 0), at(q, qx, qz, w * 0.98, 0), at(q, qx, qz, w * 0.98, 1.1), at(p, px, pz, w * 0.98, 1.1));
+        }
+        quad(sideP, at(p, px, pz, -7, -2), at(q, qx, qz, -7, -2), at(q, qx, qz, 7, -2), at(p, px, pz, 7, -2));
+      }
+      // pillars every 24 m where the road is well up, kept off the city's streets
+      const g = terrainHeight(p.x, p.z);
+      const onStreet = p.x > 200 && (Math.abs((((p.x - 399) % 38) + 38) % 38 - 19) > 12 || Math.abs((((p.z + 281) % 38) + 38) % 38 - 19) > 12);
+      if (p.y - g > 3 && sAcc - lastPillar > 24 && !onStreet) {
+        lastPillar = sAcc;
+        const h = p.y - 2 - Math.max(g, -14) + 1;
+        pillars.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, Math.max(g, -14) - 1 + h / 2, p.z), new THREE.Quaternion(), new THREE.Vector3(3, h, 3)));
+        boxes.push({ min: new THREE.Vector3(p.x - 1.6, Math.max(g, -14) - 1, p.z - 1.6), max: new THREE.Vector3(p.x + 1.6, p.y - 2, p.z + 1.6) });
+      }
+    }
+    const mk = (arr: number[], mat: THREE.Material, shadow = false) => {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, mat); m.receiveShadow = true; m.castShadow = shadow; group.add(m); return m;
+    };
+    const off = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, side: THREE.DoubleSide };
+    mk(deckP, toonMat('#f2f2f2', { side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }), true);
+    mk(roadP, toonMat('#3b3f47', off));
+    mk(lineP, toonMat('#ffffff', { ...off, polygonOffsetUnits: -6 }));
+    mk(dashP, toonMat('#ffd23a', { ...off, polygonOffsetUnits: -6 }));
+    mk(sideP, toonMat('#ff8514', { side: THREE.DoubleSide }), true);
+    mk(railP, toonMat('#d8282e', { side: THREE.DoubleSide }), true);
+    const pm = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), toonMat('#b9bcc2'), Math.max(1, pillars.length));
+    pillars.forEach((m, k) => pm.setMatrixAt(k, m)); pm.count = pillars.length; pm.castShadow = pm.receiveShadow = true; group.add(pm);
+  }
+  /** the slip-road (and bridge deck) surface height under (x, z), or -Infinity */
+  const rampAt = (x: number, z: number) => {
+    let best = -Infinity, bd = 7 * 7;
+    for (let i = 0; i < ramp.length; i += 1) {
+      const r = ramp[i], dx = x - r.x, dz = z - r.z;
+      if (dx > 10 || dx < -10 || dz > 10 || dz < -10) { i += 2; continue; }
+      const dd = dx * dx + dz * dz;
+      if (dd < bd) { bd = dd; best = r.y; }
+    }
+    return best;
+  };
 
   // --- Skyforge base (Blender hangar) on the home island
   const hangarDoor = new THREE.Vector3(0, 0, 0);
@@ -744,7 +841,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     get env() { return env; },
     lighthouse: lhP, boat: boatP, peak,
     bridge: { a: bA, b: bB, deckY },
-    groundAt: terrainHeight,
+    groundAt(x: number, z: number, y?: number) { const g = terrainHeight(x, z), r = rampAt(x, z); return r > g && (y === undefined || y > r - 2.5) ? r : g; },
     river, valleyRiver,
     nearestFall(p: THREE.Vector3) { const a = river.nearestFall(p), b = valleyRiver.nearestFall(p); return a.distanceToSquared(p) < b.distanceToSquared(p) ? a : b; },
 

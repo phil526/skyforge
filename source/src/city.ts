@@ -41,6 +41,7 @@ export const POIS: Poi[] = [
   poi('dome', 'Garden Dome', 'garden_dome', '🌴', 1, 2, -8, -7),
   poi('wheel', 'Big Wheel', 'ferris_stand', '🎡', -9, -9, -3, -2),
   poi('rocket', 'Rocket Monument', 'rocket_monument', '🚀', -6, -5, -10, -9),
+  poi('tower', 'Rocket Tower', 'rocket_tower', '🏢', 1, 2, -2, -1),
 ];
 const poiAt = (i: number, j: number) => POIS.find((p) => i >= p.i0 && i <= p.i1 && j >= p.j0 && j <= p.j1);
 
@@ -92,6 +93,8 @@ export interface City {
   /** where the harbour cranes stand */
   craneSpots: { p: THREE.Vector3; yaw: number }[];
   update(dt: number, cam: THREE.Vector3, player: THREE.Vector3 | null): void;
+  /** Version 25: Ronnie's tower lair: the door on the landing pad (walk in = back to the workshop), the pad, the way the door faces */
+  lair: { door: THREE.Vector3; pad: THREE.Vector3; yaw: number } | null;
   setSky(p: SkyPreset, sunDir: THREE.Vector3): void;
   /** the plaza's big screen shows a live picture of the suit: render it (cheaply) before the main frame */
   screenCam(renderer: THREE.WebGLRenderer, player: THREE.Vector3 | null): void;
@@ -129,7 +132,7 @@ class Inst {
 }
 
 export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (x: number, z: number) => number,
-  collide: (b: THREE.Box3, pad?: number) => void, rooftops: THREE.Vector3[], R: () => number, bridgeEnd: THREE.Vector3): City {
+  collide: (b: THREE.Box3, pad?: number) => void, rooftops: THREE.Vector3[], R: () => number, bridgeEnd: THREE.Vector3, keepClear: THREE.Vector3[] = []): City {
   const hi = quality === 'high';
   /** things that happen in the street, for the game to show (words, sounds, XP) */
   const ev: { fn: CityEventFn | null } = { fn: null };
@@ -149,7 +152,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   // ---------------- blocks
   const cells: Cell[] = [];
   const cellAt = new Map<string, Cell>();
-  const avoid = [bridgeEnd, ...craneSpots.map((c) => c.p)];
+  const avoid = [bridgeEnd, ...keepClear, ...craneSpots.map((c) => c.p)];
   const flatAt = (x: number, z: number) => { const h = ground(x, z); return h > CITY_Y - 0.05 && h < CITY_Y + 0.4; };
   const inDisc = (x: number, z: number) => DISTRICTS.some((d) => Math.hypot(x - d.x, z - d.z) <= d.r);
   for (let j = -14; j <= 6; j++) for (let i = -15; i <= 13; i++) {
@@ -518,6 +521,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const box = (cx: number, cz: number, hx: number, y0: number, y1: number, hz = hx) =>
     collide(new THREE.Box3(new THREE.Vector3(cx - hx, CITY_Y + y0, cz - hz), new THREE.Vector3(cx + hx, CITY_Y + y1, cz + hz)));
   let wheel: { obj: THREE.Object3D; cabs: Inst; hub: THREE.Vector3 } | null = null;
+  let lair: City['lair'] = null;
   const searchSpots: { p: THREE.Vector3; ph: number }[] = [];
   let pitchPool: THREE.Mesh | null = null;
   for (const p of landmarks) {
@@ -580,6 +584,18 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       const cabCols = ['#e23a3a', '#2f7fe0', '#ffd23a', '#3fa34d', '#ff8514', '#9a5fd0', '#56c6d8', '#ff6fae'].map((c) => new THREE.Color(c));
       for (let k = 0; k < 16; k++) cabs.color(k, 'red', cabCols[k % cabCols.length]);
       wheel = { obj: w, cabs, hub };
+    } else if (p.id === 'tower') {
+      // Rocket Tower (Version 25): podium, eight-sided shaft, the landing pad out at 170 m with the lair door behind it
+      box(p.x, p.z, 31, -1, 0.6);
+      box(p.x, p.z, 20.7, 0, 11.6);
+      for (const [y0, y1, r] of [[11.6, 51.6, 14.2], [51.6, 91.6, 13.4], [91.6, 131.6, 12.6], [131.6, 171.6, 11.8], [171.6, 211.6, 11.0], [211.6, 228, 9.8]]) box(p.x, p.z, r, y0, y1);
+      box(p.x, p.z + 22, 10.6, 162, 171.05);
+      box(p.x, p.z + 13, 4, 162, 171.05, 4.5);
+      box(p.x, p.z, 1.5, 228, 262);
+      const padY = CITY_Y + 0.1 + 171.05;
+      rooftops.push(new THREE.Vector3(p.x, padY, p.z + 22));
+      lair = { door: new THREE.Vector3(p.x, padY, p.z + 11.5), pad: new THREE.Vector3(p.x, padY, p.z + 22), yaw: 0 };
+      searchSpots.push({ p: new THREE.Vector3(p.x + 8, CITY_Y + 212, p.z), ph: 0.7 }, { p: new THREE.Vector3(p.x - 8, CITY_Y + 212, p.z), ph: 3.8 });
     } else if (p.id === 'rocket') {
       box(p.x, p.z, 12.7, -1, 0.5);
       box(p.x, p.z, 8, 0, 1.7);
@@ -1141,6 +1157,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     towerBoxes, plaza, landmarks, craneSpots,
     onEvent(fn: CityEventFn) { ev.fn = fn; },
     dbg: { hydrants, peds, dogs, cars },
+    lair,
     setSky(p: SkyPreset, sunDir: THREE.Vector3) {
       night = p.night || 0; rain = p.rain || 0;
       if (lampMat?.userData.base) lampMat.color.copy(lampMat.userData.base).multiplyScalar(night > 0 ? 3.4 : 1);

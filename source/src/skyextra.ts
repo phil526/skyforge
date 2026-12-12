@@ -48,6 +48,7 @@ export const LANDMARKS: Landmark[] = [
   { id: 'wheel', name: 'Big Wheel', emoji: '🎡', blurb: 'Fly right past the turning wheel' },
   { id: 'dome', name: 'Garden Dome', emoji: '🌴', blurb: 'Land on top of the glass dome' },
   { id: 'rocket', name: 'Rocket Monument', emoji: '🚀', blurb: 'Fly up the giant rocket' },
+  { id: 'tower', name: 'Rocket Tower', emoji: '🏢', blurb: 'Land on the pad at the top of your tower' },
 ];
 
 interface Storm { g: THREE.Group; lumps: THREE.Mesh[]; bb: THREE.InstancedMesh; ang: number; r: number; cloudMat: THREE.MeshLambertMaterial; curtain: THREE.ShaderMaterial; next: number; bolt: THREE.Mesh | null; boltT: number }
@@ -396,6 +397,7 @@ export class SkyExtras {
       if (L.id === 'wheel' && dh < 34 && y > 4 && y < 64) return 'wheel';
       if (L.id === 'dome' && landed && dh < 14 && y > 20) return 'dome';
       if (L.id === 'rocket' && dh < 14 && y > 30 && y < 60) return 'rocket';
+      if (L.id === 'tower' && landed && Math.hypot(dx, dz - 22) < 13 && y > 165) return 'tower';
     }
     if (Math.hypot(p.x - extra.city.x, p.z - extra.city.z) < 150 && p.y < 120) return 'harbour';
     if (p.distanceTo(extra.lighthouse) < 70) return 'lighthouse';
