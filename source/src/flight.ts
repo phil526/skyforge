@@ -82,6 +82,7 @@ const ROLL_TIME = 0.6;
 const WALK_SPEED = 2.6, RUN_SPEED = 7.5;   // m/s for a scale-1 suit (gait blend points)
 const JOG_SPEED = 6.5, SPRINT_SPEED = 13;   // ground speeds (Version 20.1: fast and smooth like the clip)
 const DASH_TIME = 0.32, DASH_SPEED = 26;
+const SKATE_SPEED = 30, SKATE_HOVER = 0.5;   // Version 24: BOOST on the ground hovers the suit just off the floor and it zooms along
 const D = Math.PI / 180;
 /** gait keyframes for one leg through one stride: [phase 0..1, hip swing forward, knee bend, foot pitch (toes down +)] in degrees.
  *  0 = heel strike, then the foot rolls flat, the body passes over it, the heel lifts, the toes push off and the knee swings through. */
@@ -131,6 +132,13 @@ const LAND_PREP: Pose = {
   torso: { x: 0.1 }, head: { x: -0.1 },
   upperarm_L: { x: -0.1, z: 0.62 }, upperarm_R: { x: -0.1, z: -0.62 }, forearm_L: { x: -0.45 }, forearm_R: { x: -0.45 },
   wing_L: { z: 0.1 }, wing_R: { z: -0.1 },
+};
+/** booster hover along the ground: knees soft, one foot a little ahead, hands back with the palms blasting down */
+const SKATE: Pose = {
+  thigh_L: { x: -0.6, z: 0.1 }, thigh_R: { x: -0.22, z: -0.14 }, shin_L: { x: 0.8 }, shin_R: { x: 0.62 }, foot_L: { x: -0.12 }, foot_R: { x: 0.12 },
+  torso: { x: 0.28 }, head: { x: -0.24 },
+  upperarm_L: { x: 0.45, z: 0.38 }, upperarm_R: { x: 0.45, z: -0.38 }, forearm_L: { x: -0.2 }, forearm_R: { x: -0.2 },
+  wing_L: { z: 0.3 }, wing_R: { z: -0.3 },
 };
 /** knees bent to soak up a gentle touchdown */
 const SOFT_LAND: Pose = {
@@ -267,6 +275,8 @@ export class Pilot {
   private walkBack = false; private camSide = 0; private dashT = -1; private dashCd = 0; private dashF = 0; private dashS = 0; private hipYaw = 0;
   private walkV = 0; private walkPh = 0; private liftT = 0; private braked = false;
   private gaitAmp = 0; private gaitRun = 0; private hop = 0; private rootDrop = 0;
+  /** 0..1 how far into the booster hover (BOOST on the ground) */
+  skateK = 0; private skating = false; private carve = 0;
   // landing: coming down (STOP or FLY off), how high the drop started, the touchdown animation
   private descending = false; private dropTop = 0; private landT = -1; private landHard = false;
   private marker: THREE.Group; private markerMat: THREE.MeshBasicMaterial;
@@ -920,7 +930,7 @@ export class Pilot {
     this.liftT -= dt; this.justLanded = false;
     if (this.landT >= 0) { this.landT += dt; if (this.landT > 1.2) this.landT = -1; }
     if (this.landed && s.thrust > 0.1 && s.brake < 0.1 && (this.landT < 0 || this.landT > (this.landHard ? 0.4 : 0.12))) {
-      this.landed = false; this.liftT = 0.9; this.walkV = 0; this.walkS = 0; this.landT = -1;
+      this.landed = false; this.liftT = 0.9; this.walkV = 0; this.walkS = 0; this.landT = -1; this.skateK = 0; this.skating = false;
       this.vel.y = 9 * this.scale; this.speed = 3; this.pos.y += 0.1; this.pitch = 0.5;
       sfx.whoosh(); this.word('LIFT OFF!', this.pos.clone().add(new THREE.Vector3(0, 2.5 * this.scale, 0)), { size: 40, fill: '#ffd23a', burst: '#1fd8ff' }, true);
     }
@@ -986,7 +996,7 @@ export class Pilot {
     }
     // world limits
     const ground = Math.max(this.world.groundAt(this.pos.x, this.pos.z), 0);
-    const minY = ground + 1.05 * this.scale;
+    const minY = ground + (1.05 + (this.landed ? SKATE_HOVER * this.skateK + Math.sin(this.t * 6) * 0.03 * this.skateK : 0)) * this.scale;
     this.onRoof = false;
     if (this.graceT <= 0) this.collide(boxes);
     if (this.pos.y < minY) {
@@ -1048,9 +1058,9 @@ export class Pilot {
     // --- body orientation
     const flyAmt = this.landed ? 0 : Math.min(1, Math.max(0, (this.speed - 4) / 10));
     this.tilt += (flyAmt - this.tilt) * (1 - Math.exp(-dt * (this.landed ? 8 : 5)));
-    const bankTarget = this.landed ? 0 : flying ? -s.lx * 0.9 : -s.lx * 0.25;
+    const bankTarget = this.landed ? this.skateK * (-(this.walkS / this.scale) / SKATE_SPEED * 0.5 - this.carve * 0.32) : flying ? -s.lx * 0.9 : -s.lx * 0.25;
     this.bank += (bankTarget - this.bank) * (1 - Math.exp(-dt * 5));
-    const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.landed ? 0 : this.speed * 0.02);
+    const tiltAng = this.tilt * (Math.PI / 2 - this.pitch * 0.9) + (1 - this.tilt) * (this.landed ? this.skateK * 0.2 * Math.min(1, Math.max(0, this.walkV) / (SKATE_SPEED * this.scale)) : this.speed * 0.02);
     const q = this.suit.root.quaternion;
     q.setFromAxisAngle(UP, this.yaw);
     q.multiply(tmpQ.setFromAxisAngle(new THREE.Vector3(1, 0, 0), tiltAng));
@@ -1076,7 +1086,7 @@ export class Pilot {
     this.suit.setPose(pose, this.landed ? (this.landT >= 0 && this.landT < 0.15 ? 26 : 30) : nearGround ? 10 : 8);
     // coming in to land the thrusters flare to slow the drop
     const flare = nearGround ? Math.max(0.55, 1 - this.altitude / (5 * sc)) * 0.9 : 0;
-    this.suit.setFlames(this.landed ? (this.dashT >= 0 ? 0.9 * (1 - this.dashT / DASH_TIME) : 0) : Math.max(0.25, thrust, this.tilt * 0.5, flare), this.boosting || this.dashT >= 0, this.t, dt);
+    this.suit.setFlames(this.landed ? Math.max(this.dashT >= 0 ? 0.9 * (1 - this.dashT / DASH_TIME) : 0, this.skateK * (0.5 + 0.4 * Math.min(1, this.speed / (SKATE_SPEED * sc)))) : Math.max(0.25, thrust, this.tilt * 0.5, flare), this.boosting || this.dashT >= 0 || this.skateK > 0.5, this.t, dt);
     this.suit.setGimbal(this.landed ? 0 : s.ly, this.landed ? 0 : -s.lx);
     // blaster recoil: each gun jolts back along the arm when it fires
     for (let i = 0; i < 2; i++) {
@@ -1210,7 +1220,7 @@ export class Pilot {
     this.particles.update(dt); this.trails.update(dt); this.waves.update(dt);
     this.boostFx(dt);
     this.wfx.update(dt, this.camera);
-    sfx.setEngine(this.landed ? 0 : thrust, this.speed01, this.boosting, s.lx);
+    sfx.setEngine(this.landed ? this.skateK * 0.75 : thrust, this.landed ? Math.min(1, this.speed / (SKATE_SPEED * this.scale)) * this.skateK : this.speed01, this.boosting || this.skateK > 0.5, s.lx);
     this.updateCamera(dt);
     if (this.aimK > 0.3) this.updateAim(); else this.aimTarget = null;
     this.lockStep(dt);
@@ -1357,15 +1367,36 @@ export class Pilot {
     // a landing holds the suit still for a moment (longer after a super landing)
     const held = this.landT >= 0 && this.landT < (this.landHard ? 0.8 : 0.35);
     const run = s.boost;
+    // Version 24: hold BOOST on the ground and the boot jets lift the suit just off the floor and it
+    // zooms along in any direction the stick points, gliding on when you let go of the stick
+    const skateWant = run && !this.aiming && !held ? 1 : 0;
+    this.skateK += (skateWant - this.skateK) * (1 - Math.exp(-dt * (skateWant ? 7 : 4)));
+    const sk = this.skateK;
     // like a shooter: the suit faces where the camera looks; the left stick runs forward, back and
     // strafes side to side (fast and smooth), the right stick (arrow keys) turns. BOOST sprints.
     const aim = this.aiming;
-    const max = (run && !aim ? SPRINT_SPEED : JOG_SPEED) * sc * (heavy > 1 ? 0.88 : 1) * (aim ? 0.85 : 1);
+    const max = (JOG_SPEED + (SKATE_SPEED - JOG_SPEED) * sk) * sc * (heavy > 1 ? 0.88 : 1) * (aim ? 0.85 : 1);
     const sx = s.lx - s.kx, turnIn = s.rx + s.kx;
     let wf = held ? 0 : s.ly, ws = held ? 0 : sx;
     const ml = Math.hypot(wf, ws); if (ml > 1) { wf /= ml; ws /= ml; }
     const want = wf * max * (wf < 0 ? 0.8 : 1), wantS = ws * max;
-    const accel = (a: number, b: number) => 1 - Math.exp(-dt * (Math.abs(a) > Math.abs(b) ? 7.5 : 10));
+    const stickIn = ml > 0.15;
+    const accel = (a: number, b: number) => 1 - Math.exp(-dt * ((Math.abs(a) > Math.abs(b) ? 7.5 : 10) * (1 - sk) + sk * (stickIn ? 2.6 : 0.9)));
+    if (skateWant && !this.skating) {
+      // blast off: a kick in the stick's direction (straight ahead if it is centred), jets and dust
+      this.skating = true;
+      const kf = stickIn ? wf / Math.max(ml, 1e-3) : 1, ks = stickIn ? ws / Math.max(ml, 1e-3) : 0;
+      this.walkV += kf * 12 * sc; this.walkS += ks * 12 * sc;
+      sfx.whoosh(); sfx.hiss(0.4); this.shake = Math.max(this.shake, 0.25); this.kickT = 0.3;
+      const gy = this.pos.y - 1.05 * sc;
+      for (let i = 0; i < 18; i++) { const a = (i / 18) * Math.PI * 2; this.dust.emit(new THREE.Vector3(this.pos.x + Math.cos(a) * 0.5, gy + 0.15, this.pos.z + Math.sin(a) * 0.5), new THREE.Vector3(Math.cos(a) * 8, 0.6, Math.sin(a) * 8), 0.7, new THREE.Color('#d8c9a0'), 1.3 * sc, 2.4, -0.4); }
+      this.word('HOVER BOOST!', this.pos.clone().add(new THREE.Vector3(0, 2.4 * sc, 0)), { size: 36, fill: '#bff9ff', burst: '#1fd8ff' }, true);
+    }
+    if (!skateWant) this.skating = false;
+    // going fast, the side stick carves round as well as sliding sideways
+    const fast = Math.min(1, Math.max(0, (this.walkV / sc - 8) / 10)) * sk;
+    this.carve += (ws * fast - this.carve) * (1 - Math.exp(-dt * 8));
+    if (!held && !aim) this.yaw -= this.carve * 1.7 * dt;
     this.walkV += (want - this.walkV) * accel(want, this.walkV);
     this.walkS += (wantS - this.walkS) * accel(wantS, this.walkS);
     if (!held && !aim) this.yaw -= turnIn * 2.5 * dt;
@@ -1385,12 +1416,23 @@ export class Pilot {
     const vx = fx * this.walkV - fz * this.walkS, vz = fz * this.walkV + fx * this.walkS;
     const nx = this.pos.x + vx * dt, nz = this.pos.z + vz * dt;
     // stop at the water's edge (FLY to cross the sea)
-    if (this.onRoof || this.world.groundAt(nx, nz) > 0.3) { this.pos.x = nx; this.pos.z = nz; }
+    if (this.onRoof || sk > 0.5 || this.world.groundAt(nx, nz) > 0.3) { this.pos.x = nx; this.pos.z = nz; }
     else { this.walkV *= 0.5; this.walkS *= 0.5; }
     this.vel.set(vx, 0, vz);
     // stay on the ground: drop down slopes and steps, the clamp below lifts up them
     this.pos.y -= 9 * dt;
-    // the gait: how big the steps are and how far it has blended from a walk into a run. Turning on
+    // let go of BOOST over the water: the suit stays up in a hover (FLY mode takes over)
+    if (sk < 0.5 && !this.onRoof && this.world.groundAt(this.pos.x, this.pos.z) <= 0.3) {
+      this.landed = false; this.liftT = 0.4; this.speed = Math.hypot(vx, vz); this.walkV = 0; this.walkS = 0; this.skateK = 0; this.skating = false; return;
+    }
+    // hover trail: dust thrown back off the ground (spray over the sea comes from the flight effects)
+    const spd = Math.hypot(vx, vz);
+    if (sk > 0.3 && this.world.groundAt(this.pos.x, this.pos.z) > 0.3) {
+      const n = Math.min(3, Math.floor(spd / 8 + Math.random() * 1.5));
+      const gy = this.pos.y - (1.05 + SKATE_HOVER * sk) * sc;
+      for (let i = 0; i < n; i++) this.dust.emit(new THREE.Vector3(this.pos.x + (Math.random() - 0.5) * 0.8, gy + 0.1, this.pos.z + (Math.random() - 0.5) * 0.8),
+        new THREE.Vector3(-vx * 0.25 + (Math.random() - 0.5) * 4, 0.5 + Math.random() * 1.2, -vz * 0.25 + (Math.random() - 0.5) * 4), 0.55, new THREE.Color('#d8c9a0'), 0.9 * sc, 2.2, -0.3);
+    }    // the gait: how big the steps are and how far it has blended from a walk into a run. Turning on
     // the spot takes small steps too.
     const v = Math.hypot(this.walkV, this.walkS) / sc;
     // hips turn towards the way the suit is moving (running sideways when strafing); moving backwards the legs step backwards
@@ -1403,7 +1445,7 @@ export class Pilot {
     }
     const turnStep = held || aim ? 0 : Math.abs(turnIn) * 0.9;
     const vv = Math.max(v, turnStep);
-    const ampT = smooth01(vv / 0.5) * (0.45 + 0.55 * Math.min(1, vv / WALK_SPEED));
+    const ampT = smooth01(vv / 0.5) * (0.45 + 0.55 * Math.min(1, vv / WALK_SPEED)) * (1 - sk);
     this.gaitAmp += (ampT - this.gaitAmp) * (1 - Math.exp(-dt * 8));
     const runT = Math.max(0, Math.min(1, (v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED) * 1.4));
     this.gaitRun += (runT - this.gaitRun) * (1 - Math.exp(-dt * 6));
@@ -1416,7 +1458,7 @@ export class Pilot {
     const f = ((this.walkPh * 2) % 1 + 1) % 1;
     this.hop = this.gaitRun * this.gaitAmp * (f > 0.68 ? Math.sin(Math.PI * (f - 0.68) / 0.32) : 0) * 0.09 * sc;
     // footsteps: a clank and a little dust each time a foot comes down
-    if (vv > 0.4 && Math.floor(prev * 2) !== Math.floor(this.walkPh * 2)) {
+    if (vv > 0.4 && sk < 0.3 && Math.floor(prev * 2) !== Math.floor(this.walkPh * 2)) {
       const left = ((Math.floor(Math.max(prev, this.walkPh) * 2) % 2) + 2) % 2 === 0;
       sfx.step(heavy * (0.85 + 0.3 * this.gaitRun));
       if (run || heavy > 1) this.shake = Math.max(this.shake, (0.04 + 0.06 * this.gaitRun) * heavy);
@@ -1428,7 +1470,13 @@ export class Pilot {
 
   /** the pose on the ground: the walk or run cycle, with the landing animation over the top */
   private groundPose(): Pose {
-    const pose = this.gaitPose();
+    let pose = this.gaitPose();
+    if (this.skateK > 0.01) {
+      // hover pose, leaning into the speed and the turns
+      const sc = this.scale, fwd = Math.max(0, this.walkV / sc) / SKATE_SPEED, side = (this.walkS / sc) / SKATE_SPEED;
+      const lean = -side * 0.55 - this.carve * 0.35;
+      pose = mixPose(pose, { ...SKATE, torso: { x: 0.18 + 0.3 * fwd, z: lean }, pelvis: { z: lean * 0.5 }, head: { x: -0.15 - 0.3 * fwd } }, this.skateK);
+    }
     if (this.landT < 0) return pose;
     const t = this.landT;
     if (this.landHard) {
