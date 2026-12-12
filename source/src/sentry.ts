@@ -1,0 +1,227 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { dequantize } from './gltfq';
+import glbB64 from '../assets/models/q/sentry.glb';
+import { Pilot, Target } from './flight';
+import { World, terrainHeight } from './world';
+import { sfx } from './audio';
+
+// Sentry drones (Blender model: tools/blender/sentry.py). Robots only: they fire slow glowing bolts that the
+// suit's SHIELD blocks and bounces back. A hit never ends the flight: it knocks the suit and drains boost.
+
+let model: THREE.Object3D | null = null;
+function b64ToBuf(b64: string) {
+  const bin = atob(b64);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u.buffer;
+}
+export async function loadSentryModel() {
+  if (model) return;
+  const gltf = await new GLTFLoader().parseAsync(b64ToBuf(glbB64 as unknown as string), '');
+  dequantize(gltf.scene);
+  model = gltf.scene;
+}
+
+/** where the four sentry nests hover (x, z); height comes from the ground below */
+export const NESTS: [number, number][] = [[170, 140], [-330, 330], [330, 380], [640, 40]];
+const PER_NEST = 3;
+const ALERT = 115, FIRE_RANGE = 85, BOLT_SPEED = 38;
+
+interface Sentry {
+  t: Target; obj: THREE.Group; home: THREE.Vector3; vel: THREE.Vector3;
+  rotors: THREE.Object3D[]; eye: THREE.MeshStandardMaterial;
+  alert: boolean; ang: number; dir: number; rad: number; hgt: number;
+  fireCd: number; burst: number; burstCd: number; seed: number; nest: number;
+}
+interface Bolt { m: THREE.Mesh; vel: THREE.Vector3; life: number; back: boolean }
+
+const BOLT_GEO = new THREE.CapsuleGeometry(0.16, 1.3, 4, 8).rotateX(Math.PI / 2);
+const BOLT_GLOW_GEO = new THREE.CapsuleGeometry(0.42, 1.6, 4, 8).rotateX(Math.PI / 2);
+
+export class Sentries {
+  targets: Target[] = [];
+  list: Sentry[] = [];
+  group = new THREE.Group();
+  private bolts: Bolt[] = [];
+  private coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.4, 1.2), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  private glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.18, 0.08), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
+  private backCore = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 2.2, 2.4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  private backGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 1.2, 1.6), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
+  /** how many bolts the shield stopped, how many hit the suit (for the results and the challenges) */
+  blocks = 0; hits = 0; bounced = 0;
+  private warnCd = 0;
+  onHurt: (() => void) | null = null;
+
+  constructor(private scene: THREE.Scene, private world: World, private pilot: Pilot) {
+    scene.add(this.group);
+    NESTS.forEach(([x, z], n) => {
+      const gy = Math.max(terrainHeight(x, z), 0);
+      for (let i = 0; i < PER_NEST; i++) {
+        const a = (i / PER_NEST) * Math.PI * 2 + n;
+        const home = new THREE.Vector3(x + Math.cos(a) * 9, gy + 16 + i * 3, z + Math.sin(a) * 9);
+        this.add(home, n);
+      }
+    });
+    void this.world;
+  }
+
+  private add(home: THREE.Vector3, nest: number) {
+    const obj = (model ? model.clone(true) : new THREE.Group()) as THREE.Group;
+    obj.scale.setScalar(1.5);
+    const rotors: THREE.Object3D[] = [];
+    let eye: THREE.MeshStandardMaterial | null = null;
+    obj.traverse((o) => {
+      if (o.name.startsWith('sentry_rotor')) rotors.push(o);
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = true;
+      if (o.name.startsWith('sentry_eye')) {
+        eye = (m.material as THREE.MeshStandardMaterial).clone();
+        eye.emissive.set('#ff2a10'); eye.emissiveIntensity = 1.5;
+        m.material = eye;
+      }
+    });
+    obj.position.copy(home);
+    this.group.add(obj);
+    const s: Sentry = {
+      t: null as unknown as Target, obj, home, vel: new THREE.Vector3(), rotors, eye: eye || new THREE.MeshStandardMaterial(),
+      alert: false, ang: Math.random() * Math.PI * 2, dir: Math.random() < 0.5 ? 1 : -1, rad: 24 + Math.random() * 12, hgt: 3 + Math.random() * 7,
+      fireCd: 1.5 + Math.random() * 2.5, burst: 0, burstCd: 0, seed: Math.random() * 10, nest,
+    };
+    s.t = { kind: 'drone', obj, radius: 1.7, alive: true, color: new THREE.Color('#ff3a1a'), hp: 2, sentry: true };
+    this.list.push(s); this.targets.push(s.t);
+  }
+
+  get alive() { return this.list.filter((s) => s.t.alive).length; }
+
+  update(dt: number, time: number) {
+    const p = this.pilot;
+    this.warnCd -= dt;
+    let anyAlert = false;
+    for (const s of this.list) {
+      if (!s.t.alive) { s.obj.visible = false; continue; }
+      const o = s.obj;
+      const toP = p.pos.clone().sub(o.position);
+      const d = toP.length();
+      if (!s.alert && d < ALERT) {
+        s.alert = true;
+        // the whole nest wakes up together
+        for (const q of this.list) if (q.nest === s.nest) q.alert = true;
+        if (this.warnCd <= 0) { this.warnCd = 6; sfx.alarm(2); }
+      }
+      if (s.alert && d > ALERT * 1.9) s.alert = false;
+      anyAlert = anyAlert || s.alert;
+      // where it wants to be: circling the suit at a stand-off distance, or bobbing at home
+      let want: THREE.Vector3;
+      if (s.alert) {
+        s.ang += s.dir * dt * (0.35 + 0.15 * Math.sin(time * 0.7 + s.seed));
+        if (Math.random() < dt * 0.15) s.dir *= -1;
+        want = new THREE.Vector3(p.pos.x + Math.cos(s.ang) * s.rad, p.pos.y + s.hgt, p.pos.z + Math.sin(s.ang) * s.rad);
+        const g = Math.max(terrainHeight(want.x, want.z), 0) + 6;
+        if (want.y < g) want.y = g;
+      } else {
+        want = s.home.clone().add(new THREE.Vector3(Math.sin(time * 0.6 + s.seed) * 3, Math.sin(time * 1.3 + s.seed) * 1.2, Math.cos(time * 0.5 + s.seed) * 3));
+      }
+      const steer = want.sub(o.position).multiplyScalar(s.alert ? 1.1 : 0.8);
+      if (steer.length() > (s.alert ? 26 : 8)) steer.setLength(s.alert ? 26 : 8);
+      s.vel.lerp(steer, 1 - Math.exp(-dt * 2.2));
+      o.position.addScaledVector(s.vel, dt);
+      // face the suit when alert (tilting into its movement), otherwise slowly scan around
+      const look = s.alert ? Math.atan2(toP.x, toP.z) : time * 0.4 + s.seed;
+      let dy = look - o.rotation.y; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      o.rotation.y += dy * (1 - Math.exp(-dt * 4));
+      const lv = s.vel.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), -o.rotation.y);
+      o.rotation.x = THREE.MathUtils.clamp(lv.z * 0.025, -0.35, 0.35);
+      o.rotation.z = THREE.MathUtils.clamp(-lv.x * 0.025, -0.35, 0.35);
+      for (const r of s.rotors) r.rotation.y += dt * 40;
+      s.eye.emissiveIntensity = s.alert ? 2.2 + Math.sin(time * 9 + s.seed) * 0.8 : 0.8;
+      // shooting: short bursts of three bolts, then a pause
+      if (s.alert && d < FIRE_RANGE) {
+        s.fireCd -= dt;
+        if (s.fireCd <= 0 && s.burst === 0) { s.burst = 3; s.burstCd = 0; sfx.at('zap', o.position, { vol: 0.3, ref: 20, max: 200 }); }
+        if (s.burst > 0) {
+          s.burstCd -= dt;
+          if (s.burstCd <= 0) { this.fire(s, d); s.burst--; s.burstCd = 0.2; if (s.burst === 0) s.fireCd = 2.8 + Math.random() * 1.8; }
+        }
+      }
+    }
+    void anyAlert;
+    this.updateBolts(dt);
+  }
+
+  private fire(s: Sentry, d: number) {
+    const p = this.pilot;
+    const from = s.obj.localToWorld(new THREE.Vector3(0, -0.24, 0.66));
+    // aim a little ahead of the suit, with a touch of spread so they can be dodged
+    const lead = p.vel.clone().multiplyScalar((d / BOLT_SPEED) * 0.55);
+    const aim = p.pos.clone().add(lead).add(new THREE.Vector3((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2));
+    const vel = aim.sub(from).setLength(BOLT_SPEED);
+    const m = new THREE.Mesh(BOLT_GEO, this.coreMat);
+    m.add(new THREE.Mesh(BOLT_GLOW_GEO, this.glowMat));
+    m.position.copy(from);
+    m.lookAt(from.clone().add(vel));
+    this.scene.add(m);
+    this.bolts.push({ m, vel, life: 3.2, back: false });
+    p.wfx.flash(from, '#ff6a3a', 1.6, 0.08, 0.9);
+    sfx.pew(0);
+  }
+
+  private updateBolts(dt: number) {
+    const p = this.pilot;
+    for (let i = this.bolts.length - 1; i >= 0; i--) {
+      const b = this.bolts[i];
+      b.life -= dt;
+      const prev = b.m.position.clone();
+      b.m.position.addScaledVector(b.vel, dt);
+      let dead = b.life <= 0 || b.m.position.y < Math.max(terrainHeight(b.m.position.x, b.m.position.z), 0);
+      if (!dead && !b.back) {
+        // the shield catches it and bounces it back where it came from
+        const n = p.shieldBlock(prev, b.m.position);
+        if (n) {
+          this.blocks++;
+          b.back = true; b.life = 2.5;
+          const v = b.vel.clone();
+          b.vel.copy(v.sub(n.clone().multiplyScalar(2 * v.dot(n)))).multiplyScalar(1.4);
+          // steer the bounce at the nearest sentry in front of the shield, so bouncing bolts back is worth it
+          let best: Sentry | null = null, bd = 90;
+          for (const s of this.list) {
+            if (!s.t.alive) continue;
+            const to = s.obj.position.clone().sub(b.m.position);
+            const dd = to.length();
+            if (dd < bd && to.normalize().dot(b.vel.clone().normalize()) > 0.3) { bd = dd; best = s; }
+          }
+          if (best) b.vel.copy(best.obj.position.clone().sub(b.m.position).setLength(b.vel.length()));
+          b.m.material = this.backCore; (b.m.children[0] as THREE.Mesh).material = this.backGlow;
+          b.m.lookAt(b.m.position.clone().add(b.vel));
+        } else if (b.m.position.distanceTo(p.pos) < 1.25 * p.scale) {
+          this.hits++; p.hurt(b.vel); this.onHurt?.();
+          dead = true;
+        }
+      }
+      if (!dead && b.back) {
+        for (const s of this.list) {
+          if (!s.t.alive || s.obj.position.distanceTo(b.m.position) > 2.4) continue;
+          this.bounced++;
+          s.t.hp = 1; p.hit(s.t);
+          dead = true; break;
+        }
+      }
+      if (dead) {
+        p.wfx.sparks.burst(b.m.position, 6, 8, new THREE.Color(b.back ? '#7ff6ff' : '#ff6a3a'), 0.3, 0.3, 4);
+        b.m.removeFromParent(); this.bolts.splice(i, 1);
+      }
+    }
+  }
+
+  /** map markers: red dots for the sentries still flying */
+  markers(out: { p: THREE.Vector3; c: string }[]) {
+    for (const s of this.list) if (s.t.alive) out.push({ p: s.obj.position, c: '#ff3a1a' });
+  }
+
+  dispose() {
+    for (const b of this.bolts) b.m.removeFromParent();
+    this.bolts.length = 0;
+    this.group.removeFromParent();
+  }
+}

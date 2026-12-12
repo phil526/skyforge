@@ -19,6 +19,31 @@ const vapourMat = () => new THREE.ShaderMaterial({
   fragmentShader: 'uniform float k; varying float vF; varying float vY; void main(){ float a = pow(1.0 - vF, 1.6) * (1.0 - vY * 0.7) * k; gl_FragColor = vec4(vec3(1.4) * a, a); }',
 });
 
+/** the SHIELD dome: see-through blue with a bright rim, a hex pattern and a ripple where a bolt strikes */
+const domeMaterial = () => new THREE.ShaderMaterial({
+  uniforms: { uK: { value: 0 }, uTime: { value: 0 }, uHit: { value: new THREE.Vector3(0, 0, 1) }, uHitT: { value: 9 } },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  vertexShader: 'varying vec3 vP; varying float vF; void main(){ vP = normalize(position); vec4 mv = modelViewMatrix * vec4(position, 1.0); vF = abs(dot(normalize(normalMatrix * normal), normalize(-mv.xyz))); gl_Position = projectionMatrix * mv; }',
+  fragmentShader: `uniform float uK; uniform float uTime; uniform vec3 uHit; uniform float uHitT; varying vec3 vP; varying float vF;
+    float hexd(vec2 p){ p = abs(p); return max(dot(p, vec2(0.866, 0.5)), p.y); }
+    void main(){
+      vec2 uv = vec2(atan(vP.x, vP.y) * 2.2, vP.z * 7.0);
+      vec2 r = vec2(1.0, 1.732); vec2 h = r * 0.5;
+      vec2 a = mod(uv, r) - h, b = mod(uv - h, r) - h;
+      vec2 g = dot(a, a) < dot(b, b) ? a : b;
+      float hex = smoothstep(0.40, 0.47, hexd(g));
+      float rim = pow(1.0 - vF, 2.2);
+      float edge = smoothstep(0.12, 0.0, vP.z);
+      float d = distance(vP, uHit);
+      float ring = smoothstep(0.12, 0.0, abs(d - uHitT * 2.2)) * max(0.0, 1.0 - uHitT * 1.6);
+      float flash = smoothstep(0.5, 0.0, d) * max(0.0, 1.0 - uHitT * 5.0);
+      float scan = 0.5 + 0.5 * sin(vP.z * 30.0 - uTime * 6.0);
+      float i = (0.07 + hex * 0.32 + rim * 0.9 + edge * 0.5 + scan * 0.05 + ring * 1.4 + flash * 1.2) * uK;
+      vec3 c = mix(vec3(0.25, 0.75, 1.3), vec3(1.2, 1.6, 1.8), clamp(ring + flash, 0.0, 1.0));
+      gl_FragColor = vec4(c * i, i);
+    }`,
+});
+
 function glowDiscTex() {
   const c = document.createElement('canvas'); c.width = c.height = 64;
   const g = c.getContext('2d')!;
@@ -38,6 +63,9 @@ export interface Target {
   alive: boolean;
   color: THREE.Color;
   update?(dt: number, t: number): void;
+  /** hits it takes to knock out (sentries), 1 if not set */
+  hp?: number;
+  sentry?: boolean;
 }
 
 interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean; seed: number; age: number }
@@ -67,7 +95,7 @@ function sampleKeys(keys: number[][], u: number) {
   }
   return out;
 }
-function gaitAt(u: number, run: number) {
+export function gaitAt(u: number, run: number) {
   const w = sampleKeys(WALK_KEYS, u);
   if (run <= 0) return w;
   const r = sampleKeys(RUN_KEYS, u);
@@ -78,8 +106,8 @@ function strideOf(keys: number[][], stance: number) {
   const z = (u: number) => { const g = sampleKeys(keys, u); return 0.42 * Math.sin(g[0]) + 0.43 * Math.sin(g[0] - g[1]); };
   return (z(0) - z(stance)) / stance;
 }
-const GAIT_STRIDE = { walk: strideOf(WALK_KEYS, 0.6), run: strideOf(RUN_KEYS, 0.34) };
-const smooth01 = (x: number) => { const u = Math.max(0, Math.min(1, x)); return u * u * (3 - 2 * u); };
+export const GAIT_STRIDE = { walk: strideOf(WALK_KEYS, 0.6), run: strideOf(RUN_KEYS, 0.34) };
+export const smooth01 = (x: number) => { const u = Math.max(0, Math.min(1, x)); return u * u * (3 - 2 * u); };
 function mixPose(a: Pose, b: Pose, w: number): Pose {
   if (w <= 0) return a;
   const out: Pose = {};
@@ -164,6 +192,15 @@ export class Pilot {
   targets: Target[] = [];
   shieldMesh: THREE.Mesh;
   private shieldT = 0;
+  // ---- SHIELD (every suit): a blue half-dome held up in front that blocks and bounces sentry bolts
+  shieldOn = false;
+  shieldEnergy = 1;
+  private shieldLock = false;
+  private dome: THREE.Mesh; private domeMat: THREE.ShaderMaterial;
+  private domeK = 0; private domeR = 2.1;
+  private aimDir = new THREE.Vector3(0, 0, 1);
+  /** 0..1 red edge on the screen after a bolt hits the suit */
+  hurtT = 0;
   onPop: ((t: Target) => void) | null = null;
   private beams: { m: THREE.Mesh; t: number }[] = [];
   scale: number;
@@ -237,6 +274,11 @@ export class Pilot {
     scene.add(this.dust.points, this.wisps.points, this.glowLight, this.glowDisc, this.streaks);
     this.shieldMesh = new THREE.Mesh(new THREE.SphereGeometry(1.5 * scale, 20, 14), new THREE.MeshBasicMaterial({ color: '#40f2ff', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, wireframe: true }));
     scene.add(this.shieldMesh);
+    this.domeR = (gadget === 'shield' ? 2.6 : 2.1) * scale;
+    this.domeMat = domeMaterial();
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(this.domeR, 36, 18, 0, Math.PI * 2, 0, Math.PI * 0.5).rotateX(Math.PI / 2), this.domeMat);
+    this.dome.visible = false; this.dome.renderOrder = 5; this.dome.frustumCulled = false;
+    scene.add(this.dome);
     this.wfx = new WeaponFx(scene, scale);
     // landing marker: a glowing target ring on the ground under the suit while it comes down
     this.markerMat = new THREE.MeshBasicMaterial({ color: '#40f2ff', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6, side: THREE.DoubleSide });
@@ -275,6 +317,13 @@ export class Pilot {
     this.camPos.copy(p).add(new THREE.Vector3(-Math.sin(yaw) * 9, 3, -Math.cos(yaw) * 9));
     this.camLook.copy(p);
     this.camPrev.copy(p);
+  }
+
+  /** start standing on the ground (after the walk-in): suit middle at p, camera handed over from the intro */
+  spawnStanding(p: THREE.Vector3, yaw: number, camPos: THREE.Vector3, camLook: THREE.Vector3) {
+    this.pos.copy(p); this.yaw = yaw; this.pitch = 0; this.speed = 0; this.tilt = 0; this.bank = 0; this.vel.set(0, 0, 0);
+    this.graceT = 1.5; this.boostTank = 1; this.landed = true; this.landT = -1; this.walkV = 0; this.descending = false; this.liftT = 0;
+    this.camPos.copy(camPos); this.camLook.copy(camLook); this.camPrev.copy(p);
   }
 
   forward(out = new THREE.Vector3()) {
@@ -394,8 +443,16 @@ export class Pilot {
     this.shots.push({ kind, obj, vel: v.clone(), life: kind === 'missile' ? 4 : kind === 'bolt' ? 0.9 : 3, target, trail: kind !== 'bolt', seed: Math.random() * 10, age: 0 });
   }
 
-  private hit(t: Target) {
+  hit(t: Target) {
     if (!t.alive) return;
+    if (t.hp && t.hp > 1) {
+      // armoured: a spark and a clank until the last hit
+      t.hp--;
+      this.wfx.flash(t.obj.position, '#ffd27a', 2.2 * this.scale, 0.08);
+      this.wfx.sparks.burst(t.obj.position, 8, 14 * this.scale, SPARK, 0.35 * this.scale, 0.35, 6);
+      sfx.clunk(1.6);
+      return;
+    }
     t.alive = false;
     const p = t.obj.position;
     // a white flash and a burst of sparks on every hit
@@ -829,6 +886,7 @@ export class Pilot {
     this.rootDrop += (drop - this.rootDrop) * (1 - Math.exp(-dt * 30));
     this.suit.root.position.y -= this.rootDrop;
     // --- shield
+    this.shieldStep(dt);
     this.shieldT -= dt;
     const sm = this.shieldMesh.material as THREE.MeshBasicMaterial;
     sm.opacity = this.gadget === 'shield' ? Math.max(0.06, this.shieldT) * 0.8 : 0;
@@ -1191,6 +1249,72 @@ export class Pilot {
     void dt;
   }
 
+  /** hold SHIELD: the dome comes up in front; it runs on its own energy and needs a moment to recharge */
+  private shieldStep(dt: number) {
+    const want = input.state.shield;
+    const big = this.gadget === 'shield';
+    if (this.shieldEnergy <= 0.02) this.shieldLock = true;
+    if (this.shieldLock && this.shieldEnergy > 0.35) this.shieldLock = false;
+    const on = want && !this.shieldLock;
+    if (on && !this.shieldOn) { sfx.chime([523, 784, 1046], 0.025, 0.09); sfx.powerHum(0.4); }
+    if (!on && this.shieldOn) sfx.chime([784, 523], 0.03, 0.06);
+    this.shieldOn = on;
+    this.shieldEnergy = on ? Math.max(0, this.shieldEnergy - dt / (big ? 9 : 6)) : Math.min(1, this.shieldEnergy + dt / (big ? 2.5 : 3.5));
+    this.domeK += ((on ? 1 : 0) - this.domeK) * (1 - Math.exp(-dt * (on ? 14 : 8)));
+    // it faces where you are aiming: the camera in the helmet view, the suit's heading otherwise
+    const aim = this.cam === 'helmet' ? this.camera.getWorldDirection(tmpV) : this.forward(tmpV);
+    if (this.landed) aim.y = Math.max(aim.y, -0.1);
+    this.aimDir.lerp(aim.normalize(), 1 - Math.exp(-dt * 12)).normalize();
+    this.dome.visible = this.domeK > 0.02;
+    this.dome.position.copy(this.pos).addScaledVector(this.aimDir, 0.35 * this.scale);
+    this.dome.quaternion.setFromUnitVectors(tmpQv.set(0, 0, 1), this.aimDir);
+    this.dome.scale.setScalar(0.6 + 0.4 * this.domeK);
+    const u = this.domeMat.uniforms;
+    u.uK.value = this.domeK * (this.shieldLock ? 0.4 : 1) * (0.75 + 0.25 * this.shieldEnergy);
+    u.uTime.value = this.t;
+    u.uHitT.value += dt;
+    this.hurtT = Math.max(0, this.hurtT - dt * 1.6);
+  }
+
+  /** a bolt moving from a to b: if the dome is up and it crosses it, returns the dome's outward normal there */
+  shieldBlock(a: THREE.Vector3, b: THREE.Vector3): THREE.Vector3 | null {
+    if (!this.shieldOn || this.domeK < 0.5) return null;
+    const c = this.dome.position, r = this.domeR * this.dome.scale.x * 1.15;
+    if (b.distanceTo(c) > r && a.distanceTo(c) > r) {
+      // fast bolts can skip right over the dome in one frame: check the closest point of the step too
+      const ab = tmpV2.copy(b).sub(a), t = Math.max(0, Math.min(1, tmpV.copy(c).sub(a).dot(ab) / Math.max(1e-6, ab.lengthSq())));
+      if (tmpV.copy(a).addScaledVector(ab, t).distanceTo(c) > r) return null;
+    }
+    const at = b.distanceTo(c) <= r ? b : a;
+    const n = at.clone().sub(c).normalize();
+    if (n.dot(this.aimDir) < -0.15) return null;   // behind the dome: no cover there
+    // ripple where it struck, a flash and a ping
+    this.domeMat.uniforms.uHit.value.copy(n).applyQuaternion(this.dome.quaternion.clone().invert());
+    this.domeMat.uniforms.uHitT.value = 0;
+    const hp = c.clone().addScaledVector(n, this.domeR);
+    this.wfx.flash(hp, '#9ff8ff', 1.8 * this.scale, 0.08, 0.9);
+    this.wfx.sparks.burst(hp, 10, 12 * this.scale, new THREE.Color('#9ff8ff'), 0.3 * this.scale, 0.3, 4);
+    sfx.zap(); sfx.chime([1568 + Math.random() * 200], 0, 0.07);
+    this.shieldEnergy = Math.max(0, this.shieldEnergy - 0.04);
+    this.shake = Math.max(this.shake, 0.08);
+    return n;
+  }
+
+  /** a sentry bolt got through: a jolt, a spin of the camera, some boost lost. Never the end of the flight. */
+  hurt(dir: THREE.Vector3) {
+    const d = dir.clone().normalize();
+    this.pos.addScaledVector(d, 0.8 * this.scale);
+    this.vel.addScaledVector(d, 6);
+    this.speed *= 0.75;
+    this.boostTank = Math.max(0, this.boostTank - 0.25);
+    this.shake = Math.max(this.shake, 0.6);
+    this.hurtT = 1;
+    this.wfx.flash(this.pos, '#ff7a4a', 2.6 * this.scale, 0.1);
+    this.wfx.sparks.burst(this.pos, 14, 14 * this.scale, new THREE.Color('#ffb347'), 0.4 * this.scale, 0.4, 6);
+    sfx.clunk(0.6); sfx.bad();
+    this.word(['ZAP!', 'BZZT!', 'OOF!'][Math.floor(Math.random() * 3)], this.pos.clone().add(new THREE.Vector3(0, 2.2 * this.scale, 0)), { size: 40, fill: '#ff8a5a' }, true);
+  }
+
   toggleCam() { this.cam = this.cam === 'chase' ? 'helmet' : 'chase'; this.suit.joints.head.visible = this.cam === 'chase'; }
 
   private updateCamera(dt: number) {
@@ -1239,6 +1363,7 @@ export class Pilot {
   }
 
   dispose() {
+    this.dome.removeFromParent();
     this.scene.remove(this.particles.points, this.trails.points, this.waves.group, this.shieldMesh, this.dust.points, this.wisps.points, this.glowLight, this.glowDisc, this.streaks);
     for (const v of this.vapours) v.m.removeFromParent();
     this.marker.removeFromParent(); for (const d of this.dents) d.m.removeFromParent();

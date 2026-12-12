@@ -165,6 +165,8 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 #obj .p { font-family: var(--comic); font-size: 26px; letter-spacing: .04em; line-height: 1.05; }
 #obj .c { font-size: 12px; font-weight: 900; color: var(--ink2); }
 #timer { position: absolute; top: calc(8px + var(--safe-t)); left: 50%; transform: translateX(-50%); font-family: var(--comic); font-size: 34px; color: var(--white); -webkit-text-stroke: 1.5px var(--ink); text-shadow: 3px 3px 0 var(--ink); letter-spacing: .05em; }
+#skipbtn { position: fixed; left: 50%; transform: translateX(-50%); top: calc(100px + var(--safe-t)); z-index: 40; font-family: var(--comic); font-size: 20px; letter-spacing: .06em; padding: 10px 18px; border-radius: 12px; border: 3px solid var(--ink); background: rgba(10,18,30,.72); color: #fff; cursor: pointer; }
+#skipbtn.hide { display: none; }
 #hint { position: absolute; top: calc(56px + var(--safe-t)); left: 50%; transform: translateX(-50%); font-family: var(--comic); font-size: 22px; letter-spacing: .05em; color: var(--yellow); -webkit-text-stroke: 1px var(--ink); text-shadow: 2px 2px 0 var(--ink); white-space: nowrap; transition: opacity .3s; }
 #map { position: absolute; top: calc(8px + var(--safe-t)); right: calc(8px + var(--safe-r)); width: 132px; height: 132px; border-radius: 50%; border: 3px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); background: #2a6fa8; }
 #gauge { position: absolute; left: calc(10px + var(--safe-l)); bottom: calc(10px + var(--safe-b)); padding: 6px 12px 8px; min-width: 150px; }
@@ -174,6 +176,11 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 #boostbar { height: 12px; border: 2px solid var(--ink); border-radius: 6px; background: #e4ddd0; overflow: hidden; margin-top: 2px; }
 #boostbar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--cyan), #9ffaff); transform-origin: left; }
 #boostbar.low i { background: var(--red); }
+#gauge .lbl.sh { margin-top: 4px; }
+#shieldbar { height: 8px; border: 2px solid var(--ink); border-radius: 5px; background: #e4ddd0; overflow: hidden; margin-top: 2px; }
+#shieldbar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #3a7bff, #8fd8ff); transform-origin: left; }
+#shieldbar.on i { background: linear-gradient(90deg, #8fd8ff, #ffffff); }
+#hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; z-index: 6; background: radial-gradient(ellipse at center, rgba(255,60,30,0) 55%, rgba(255,60,30,.75) 100%); }
 #hud .hints { bottom: calc(6px + var(--safe-b)); }
 #pausebtn { position: absolute; top: calc(8px + var(--safe-t)); right: calc(150px + var(--safe-r)); width: 44px; height: 44px; border-radius: 10px; font-size: 20px; font-weight: 900; background: var(--white); color: var(--ink); border: 3px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); pointer-events: auto; }
 #flash { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; font-family: var(--comic); font-size: clamp(60px, 14vw, 150px); color: var(--yellow); -webkit-text-stroke: 3px var(--ink); text-shadow: 6px 6px 0 var(--ink); opacity: 0; transform: scale(.6) rotate(-6deg); transition: opacity .2s, transform .25s cubic-bezier(.2,1.6,.4,1); }
@@ -208,6 +215,8 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 /* recharge fill: --k goes 0..1 */
 .tb.cd { background: conic-gradient(var(--c) calc(var(--k, 1) * 360deg), #b9c0cc 0); }
 .tb.cd.ready { box-shadow: 3px 3px 0 var(--ink), 0 0 14px var(--c); }
+#tb-shield { width: 62px; height: 62px; right: calc(206px + var(--safe-r)); bottom: calc(150px + var(--safe-b)); font-size: 13px; background: #6fb6ff; }
+#tb-shield.on { background: #cfeeff; box-shadow: 3px 3px 0 var(--ink), 0 0 16px #6fd8ff; }
 #tb-roll { width: 58px; height: 58px; right: calc(196px + var(--safe-r)); bottom: calc(82px + var(--safe-b)); font-size: 15px; background: var(--yellow); }
 
 #rotate { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: var(--red); text-align: center; padding: 24px; z-index: 50; }

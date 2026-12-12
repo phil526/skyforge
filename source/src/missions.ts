@@ -3,18 +3,20 @@ import { World, terrainHeight } from './world';
 import { Pilot, Target } from './flight';
 import { sfx } from './audio';
 import { prop } from './props';
+import { Sentries } from './sentry';
 
-export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver';
+export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry';
 
 export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: string; medals?: [number, number, number] }[] = [
   { id: 'race', name: 'Sky Ring Race', blurb: 'Fly through 12 rings around the islands as fast as you can.', icon: '◎', medals: [50, 70, 100] },
   { id: 'rescue', name: 'Rescue Run', blurb: 'Five people need help. Pick them up and fly them to the Rocket pad.', icon: '✚', medals: [150, 220, 320] },
   { id: 'range', name: 'Target Range', blurb: 'Pop 20 balloons and training drones. No weapon? Fly into them!', icon: '◉', medals: [60, 90, 130] },
   { id: 'deliver', name: 'Rooftop Delivery', blurb: 'Grab pizzas and parcels at the plaza and drop them on five rooftops.', icon: '📦', medals: [100, 150, 220] },
+  { id: 'sentry', name: 'Sentry Sweep', blurb: 'Red sentry drones guard four islands. Hold SHIELD to block their bolts and bounce them back!', icon: '⛨', medals: [140, 210, 300] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
 
-const toonG = (() => {
+export const toonG = (() => {
   const d = new Uint8Array([120, 120, 120, 255, 200, 200, 200, 255, 255, 255, 255, 255]);
   const t = new THREE.DataTexture(d, 3, 1, THREE.RGBAFormat); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
 })();
@@ -134,6 +136,7 @@ export class Mission {
   private people: { obj: THREE.Group; state: 'wait' | 'carried' | 'safe'; pos: THREE.Vector3; beacon: THREE.Mesh; pick: number; heard?: boolean }[] = [];
   private carried: typeof this.people = [];
   targets: Target[] = [];
+  sentries: Sentries | null = null;
   private drops: { pos: THREE.Vector3; pad: THREE.Group; done: boolean; pizza: boolean }[] = [];
   private bag: THREE.Group[] = [];
   private depot = new THREE.Vector3();
@@ -163,8 +166,10 @@ export class Mission {
     if (id === 'rescue') this.buildRescue();
     if (id === 'range' || id === 'free') this.buildTargets();
     if (id === 'deliver') this.buildDeliver();
+    if (id === 'sentry') { this.sentries = new Sentries(scene, world, pilot); this.targets.push(...this.sentries.targets); }
     pilot.targets = this.targets;
-    pilot.onPop = () => {
+    pilot.onPop = (t) => {
+      if (t.sentry) { sfx.ring(); const left = this.total - this.count; if (left > 0 && left % 3 === 0) this.say(`Nest cleared! ${left} sentries to go`, 2.5); return; }
       if (this.id !== 'range') return;
       sfx.ring();
       const c = this.count, n = this.total;
@@ -304,6 +309,7 @@ export class Mission {
     let target: THREE.Vector3 | null = null;
     let hint = '';
     for (const t of this.targets) if (t.alive) t.update?.(dt, this.t);
+    this.sentries?.update(dt, this.t);
     if (this.id === 'race') {
       for (const r of this.rings) (r.userData.glow.material as THREE.MeshBasicMaterial).color.setHSL(0.13, 1, 0.75 + Math.sin(this.t * 6) * 0.1);
       const ring = this.rings[this.ringIdx];
@@ -428,7 +434,11 @@ export class Mission {
       // range / free flight
       let best: THREE.Vector3 | null = null, bd = 1e9;
       for (const t of this.targets) if (t.alive) { const d = t.obj.position.distanceTo(p.pos); if (d < bd) { bd = d; best = t.obj.position; } }
-      if (this.id === 'range') {
+      if (this.id === 'sentry') {
+        target = best;
+        hint = this.sentries!.blocks < 3 ? 'Hold SHIELD to block the red bolts. FIRE back!' : 'Shielded bolts bounce back at the sentries!';
+        if (this.count >= this.total && !this.done) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
+      } else if (this.id === 'range') {
         target = best;
         p.speedCap = bd < 45 ? Math.max(14, Math.min(26, bd * 0.7)) : Infinity;
         hint = 'Aim at a target and press FIRE (or fly into balloons)';
@@ -457,6 +467,7 @@ export class Mission {
     else if (this.id === 'rescue') progress = `SAVED ${this.count}/${this.total}`;
     else if (this.id === 'range') progress = `TARGETS ${this.count}/${this.total}`;
     else if (this.id === 'deliver') progress = `DELIVERED ${this.count}/${this.total}`;
+    else if (this.id === 'sentry') progress = `SENTRIES ${this.count}/${this.total}`;
     else progress = 'FREE FLIGHT';
     const carried = this.id === 'deliver' ? this.bag.length : this.carried.length;
     const capacity = this.id === 'deliver' ? Math.min(p.params.carry + 1, 5) : p.params.carry;
@@ -471,10 +482,12 @@ export class Mission {
     if (this.id === 'rescue') { this.people.forEach((ps) => ps.state === 'wait' && out.push({ p: ps.pos, c: '#ff5a3a' })); out.push({ p: this.world.basePad, c: '#40f2ff' }); }
     if (this.id === 'deliver') { this.drops.forEach((d) => !d.done && out.push({ p: d.pos, c: '#ffd23a' })); out.push({ p: this.depot, c: '#40f2ff' }); }
     if (this.id === 'range' || this.id === 'free') out.push({ p: RANGE_CENTRE, c: '#ff8514' });
+    this.sentries?.markers(out);
     return out;
   }
 
   dispose() {
+    this.sentries?.dispose();
     this.scene.remove(this.group, this.arrow);
   }
 }

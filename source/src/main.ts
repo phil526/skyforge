@@ -11,6 +11,10 @@ import { Workshop } from './workshop';
 import { SuitUp } from './suitup';
 import { buildWorld, World, ISLES, WORLD_HALF, terrainHeight } from './world';
 import { Pilot } from './flight';
+import { WalkIn, loadKidLibrary } from './walkin';
+import { loadSentryModel } from './sentry';
+import { applyLook, patchScene } from './look';
+import { Grass } from './grass';
 import { cityDist } from './city';
 import { Mission, MissionId, MISSIONS, medalFor, buildRange, RANGE_CENTRE } from './missions';
 import { Fun } from './fun';
@@ -86,6 +90,11 @@ let resultT = -1;
 let cine: SuitUp | null = null;
 const whiteout = el('div', '', '', document.body); whiteout.id = 'whiteout';
 let seenShow = store.get<number>('shows', 0);
+type IntroMode = 'walk' | 'show' | 'off';
+let introMode = store.get<IntroMode>('intro', 'walk');
+let walkin: WalkIn | null = null;
+let realLook = store.get<string>('look', 'real') !== 'comic';
+let grass: Grass | null = null;
 sfx.musicOn = store.get<boolean>('music', true);
 sfx.voicesOn = store.get<boolean>('voices', true);
 let skyId = store.get<SkyId>('sky', 'golden');
@@ -496,6 +505,15 @@ function openMissions() {
     b.onclick = () => { sfx.click(); skyId = sk.id; store.set('sky', skyId); ws.setSky(PRESET[skyId]); skyBtns.forEach((x, i) => x.classList.toggle('on', SKIES[i].id === skyId)); };
     skyBtns.push(b); items.push(b);
   }
+  el('h3', '', 'START', missionsSheet);
+  const introRow = el('div', 'skies', '', missionsSheet);
+  const introBtns: HTMLElement[] = [];
+  const INTROS: [IntroMode, string, string][] = [['walk', '🚶', 'Walk to suit'], ['show', '🎬', 'Suit-up show'], ['off', '⏩', 'Start flying']];
+  for (const [id, ic, name] of INTROS) {
+    const b = el('button', 'sky' + (id === introMode ? ' on' : ''), `<span class="ic">${ic}</span>${name}`, introRow);
+    b.onclick = () => { sfx.click(); introMode = id; store.set('intro', id); introBtns.forEach((x, i) => x.classList.toggle('on', INTROS[i][0] === introMode)); };
+    introBtns.push(b); items.push(b);
+  }
   const row = el('div', 'row', '', missionsSheet);
   const pcBtn = el('button', 'btn', `📮 POSTCARDS ${Object.keys(postcards).length}/${LANDMARKS.length}`, row);
   pcBtn.onclick = () => { sfx.click(); openPostcards(); };
@@ -648,6 +666,7 @@ function openPauseAgain() {
     [musicLabel(), () => { sfx.setMusicOn(!sfx.musicOn); store.set('music', sfx.musicOn); items[6].textContent = musicLabel(); }],
     [voiceLabel(), () => { sfx.voicesOn = !sfx.voicesOn; if (!sfx.voicesOn) sfx.hush(); store.set('voices', sfx.voicesOn); items[7].textContent = voiceLabel(); }],
     [dpadLabel(), () => { setDpad(!dpadOn); items[8].textContent = dpadLabel(); }],
+    [lookLabel(), () => { setPicture(!realLook); items[9].textContent = lookLabel(); }],
   ].map(([t, f], i) => { const b = el('button', 'btn' + (i === 0 ? ' red' : ''), t as string, i < 5 ? row : toggles); b.onclick = () => { sfx.click(); (f as () => void)(); }; return b; });
   // the toggles above find themselves by their place in items, so the arcade button only joins the pad's list
   const nav = items.slice();
@@ -656,11 +675,13 @@ function openPauseAgain() {
   pauseMenu.set(nav, 1, 0);
   pauseMenu.onBack = () => closePause();
 }
+const lookLabel = () => 'LOOK: ' + (realLook ? 'REALISTIC' : 'COMIC');
+function setPicture(real: boolean) { realLook = real; store.set('look', real ? 'real' : 'comic'); applyLook(real, renderer); post.real = real; }
 function closePause() { pauseEl.classList.add('hide'); if (screen === 'pause') { screen = 'flight'; sfx.startEngine(); showTouch(true); } }
 function controlsHelp() {
-  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT stop · B barrel roll · right stick look · Y camera. To land: stop near the ground and let go of RT. On the ground the stick walks and A runs.';
-  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · CAM swaps view. To land: STOP near the ground (FLY turns off). On the ground the stick walks and BOOST runs.';
-  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B stop · R barrel roll · IJKL look · C camera. To land: stop near the ground and let go of Space. On the ground WASD walks and Shift runs.';
+  if (input.lastDevice === 'pad' || input.padConnected) return 'Controller: left stick steer · RT fly · A boost · X fire · LB homing missiles · RB big laser · LT stop · B barrel roll · hold Y shield · right stick look · R3 camera. To land: stop near the ground and let go of RT. On the ground the stick walks and A runs.';
+  if (isTouch) return 'Touch: drag left side to steer · FLY on/off · hold BOOST · FIRE · MISSILES · BIG LASER · ROLL barrel rolls the way you steer · hold SHIELD to block bolts · CAM swaps view. To land: STOP near the ground (FLY turns off). On the ground the stick walks and BOOST runs.';
+  return 'Keys: WASD or arrows steer · Space fly · Shift boost · F fire · Q homing missiles · E big laser · B stop · R barrel roll · hold G shield · IJKL look · C camera. To land: stop near the ground and let go of Space. On the ground WASD walks and Shift runs.';
 }
 
 // photo mode: everything stands still, the camera flies right round the suit, pick a pose and SNAP
@@ -841,7 +862,8 @@ const objEl = el('div', 'panel', '<div class="t"></div><div class="p"></div><div
 const timerEl = el('div', '', '', hud); timerEl.id = 'timer';
 const hintEl = el('div', '', '', hud); hintEl.id = 'hint';
 const mapCv = el('canvas', '', '', hud); mapCv.id = 'map';
-const gauge = el('div', 'panel', '<div class="spd">0<small>KM/H</small></div><div class="lbl">BOOST</div><div id="boostbar"><i></i></div>', hud); gauge.id = 'gauge';
+const gauge = el('div', 'panel', '<div class="spd">0<small>KM/H</small></div><div class="lbl">BOOST</div><div id="boostbar"><i></i></div><div class="lbl sh">SHIELD</div><div id="shieldbar"><i></i></div>', hud); gauge.id = 'gauge';
+const hurtEl = el('div', '', '', document.body); hurtEl.id = 'hurt';
 const flightHints = el('div', 'hints', '', hud);
 const funBar = el('div', '', '', objEl); funBar.id = 'funbar';
 const stuntEl = el('div', '', '<div class="sn"></div><div class="sm"></div><div class="st"></div>', hud); stuntEl.id = 'stunt';
@@ -961,15 +983,16 @@ const tbCam = el('button', 'tb', 'CAM', touchEl); tbCam.id = 'tb-cam';
 const tbRoll = el('button', 'tb', 'ROLL', touchEl); tbRoll.id = 'tb-roll';
 const tbMissile = el('button', 'tb cd', 'MISSILES', touchEl); tbMissile.id = 'tb-missile';
 const tbLaser = el('button', 'tb cd', 'BIG<br>LASER', touchEl); tbLaser.id = 'tb-laser';
+const tbShield = el('button', 'tb', 'SHIELD', touchEl); tbShield.id = 'tb-shield';
 let stickId: number | null = null, sx0 = 0, sy0 = 0;
 let lookId: number | null = null, lx0 = 0, ly0 = 0;
 function setFly(on: boolean) { input.touch.thrust = on; tbFly.classList.toggle('on', on); tbFly.innerHTML = on ? 'FLY<br>ON' : 'FLY<br>OFF'; }
-function hold(btn: HTMLElement, key: 'boost' | 'fire' | 'brake') {
+function hold(btn: HTMLElement, key: 'boost' | 'fire' | 'brake' | 'shield') {
   btn.addEventListener('pointerdown', (e) => { e.preventDefault(); input.touch[key] = true; input.touch.active = true; input.lastDevice = 'touch'; btn.classList.add('held'); btn.setPointerCapture(e.pointerId); });
   const up = () => { input.touch[key] = false; btn.classList.remove('held'); };
   btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', up); btn.addEventListener('lostpointercapture', up);
 }
-hold(tbBoost, 'boost'); hold(tbFire, 'fire'); hold(tbBrake, 'brake');
+hold(tbBoost, 'boost'); hold(tbFire, 'fire'); hold(tbBrake, 'brake'); hold(tbShield, 'shield');
 tbFly.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); setFly(!input.touch.thrust); });
 tbCam.addEventListener('pointerdown', (e) => { e.preventDefault(); sfx.click(); pilot?.toggleCam(); });
 for (const [btn, go] of [[tbMissile, () => pilot?.homingMissiles()], [tbLaser, () => pilot?.bigLaser()]] as [HTMLElement, () => void][]) {
@@ -1004,7 +1027,7 @@ function showTouch(on: boolean) {
   const t = on && isTouch && input.lastDevice !== 'pad';
   touchEl.classList.toggle('hide', !t);
   input.touch.active = t;
-  if (!t) { input.touch.lx = input.touch.ly = input.touch.rx = input.touch.ry = 0; input.touch.boost = input.touch.fire = input.touch.brake = false; }
+  if (!t) { input.touch.lx = input.touch.ly = input.touch.rx = input.touch.ry = 0; input.touch.boost = input.touch.fire = input.touch.brake = input.touch.shield = false; }
   gauge.classList.toggle('touchmode', t);
 }
 
@@ -1071,10 +1094,16 @@ const worldSfx = {
   },
 };
 const tmpC = new THREE.Vector3();
+const ZERO3 = new THREE.Vector3();
 
 // ------------------------------------------------------------------ flow
 function startSuitUp(id: MissionId) {
   missionId = id;
+  if (introMode !== 'show') {
+    ws.setShowOff(false); missionsEl.classList.add('hide'); wsUI.classList.add('hide'); bubble.style.opacity = '0';
+    startFlight(id, introMode === 'walk');
+    return;
+  }
   ws.setShowOff(false);
   missionsEl.classList.add('hide');
   wsUI.classList.add('hide');
@@ -1100,9 +1129,11 @@ function ensureWorld() {
   flightScene = new THREE.Scene();
   world = buildWorld(flightScene, quality, skyId);
   buildRange(world);
+  patchScene(flightScene);
+  grass = new Grass(flightScene, quality, world.launchDir);
 }
 
-function startFlight(id: MissionId) {
+function startFlight(id: MissionId, walk = false) {
   ensureWorld();
   disposeFlight();
   missionId = id;
@@ -1118,6 +1149,7 @@ function startFlight(id: MissionId) {
   { const p = world!.env.p; setSuitEnv(p.top, p.bot, p.night ? '#0c1424' : '#3e5560'); }
   pilot = new Pilot(flightSuit, st, loadout.gadget, loadout.weapon, flightCam, world!, flightScene, scale);
   pilot.spawn(world!.hangarDoor.clone(), world!.launchDir);
+  if (walk) walkin = new WalkIn(flightScene, flightSuit, world!, flightCam, scale);
   mission = new Mission(id, world!, flightScene, pilot);
   const ms = mission;
   flightXP = 0; stuntXP = 0;
@@ -1139,21 +1171,47 @@ function startFlight(id: MissionId) {
   setFly(true);
   showTouch(true);
   updateFlightHints();
-  sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
+  if (!walkin) sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
   sfx.ambience('hum', 0);
-  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
+  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id === 'sentry' ? 'range' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
   worldSfx.reset();
   if (world!.env.p.rain) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 3500);
-  const m = MISSIONS.find((x) => x.id === id)!;
-  const flyKey = input.lastDevice === 'pad' ? 'Hold RT to fly!' : input.lastDevice === 'keys' ? 'Hold SPACE to fly!' : '';
-  const goal = id === 'race' ? 'Fly through the rings!' : id === 'rescue' ? 'Find the red beacons!' : id === 'range' ? 'Pop all the targets!' : id === 'deliver' ? 'Load up at the blue pad in the plaza!' : 'Explore the islands!';
-  const voice = id === 'deliver' ? undefined : 'r_' + id;
-  if (flyKey) mission.say(flyKey, 3.5, voice); else mission.say(goal, 3, voice);
-  showFlash(m.name.toUpperCase(), 1.2);
+  skipBtn.classList.toggle('hide', !walkin);
+  if (walkin) { hintEl.textContent = walkin.hint; resize(); return; }
+  missionIntro(id);
   resize();
 }
 
+/** the first lines of a mission: the name card and how to take off */
+function missionIntro(id: MissionId) {
+  if (!mission) return;
+  const m = MISSIONS.find((x) => x.id === id)!;
+  const flyKey = input.lastDevice === 'pad' ? 'Hold RT to fly!' : input.lastDevice === 'keys' ? 'Hold SPACE to fly!' : '';
+  const goal = id === 'race' ? 'Fly through the rings!' : id === 'rescue' ? 'Find the red beacons!' : id === 'range' ? 'Pop all the targets!' : id === 'deliver' ? 'Load up at the blue pad in the plaza!' : id === 'sentry' ? 'Find the red sentries! Hold SHIELD to block!' : 'Explore the islands!';
+  const voice = id === 'deliver' || id === 'sentry' ? undefined : 'r_' + id;
+  if (flyKey) mission.say(flyKey, 3.5, voice); else mission.say(goal, 3, voice);
+  showFlash(m.name.toUpperCase(), 1.2);
+}
+
+/** the walk-in is over: hand the suit and camera to the flight */
+function finishWalkIn() {
+  if (!walkin || !pilot) return;
+  const w = walkin; walkin = null;
+  const camPos = flightCam.position.clone(), look = w.camTarget.clone();
+  w.dispose();
+  pilot.spawnStanding(w.suitMid, w.yaw, camPos, look);
+  skipBtn.classList.add('hide');
+  // standing on the apron: touch players tap FLY when they are ready
+  setFly(false);
+  sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
+  missionIntro(missionId);
+}
+const skipBtn = el('button', 'hide', 'SKIP ▸', document.body); skipBtn.id = 'skipbtn';
+skipBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); if (walkin) { sfx.click(); walkin.skip(); } });
+
 function disposeFlight() {
+  hurtEl.style.opacity = '0';
+  if (walkin) { walkin.dispose(); walkin = null; skipBtn.classList.add('hide'); }
   if (fun) { fun.dispose(); fun = null; }
   stuntEl.classList.remove('on'); stuntT = 0;
   photoEl.classList.add('hide');
@@ -1194,9 +1252,9 @@ function enterWorkshop() {
 }
 
 function updateFlightHints() {
-  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + padHint('X', 'x', 'fire') + padHint('LT', '', 'brake') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'camera') + padHint('☰', '', 'pause');
+  if (input.lastDevice === 'pad') flightHints.innerHTML = padHint('RT', '', 'fly') + padHint('A', 'a', 'boost') + padHint('X', 'x', 'fire') + padHint('LT', '', 'brake') + padHint('LB', '', 'missiles') + padHint('RB', '', 'big laser') + padHint('B', 'b', 'roll') + padHint('Y', 'y', 'shield') + padHint('R3', '', 'camera') + padHint('☰', '', 'pause');
   else if (isTouch) flightHints.innerHTML = '';
-  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + padHint('F', '', 'fire') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
+  else flightHints.innerHTML = padHint('Space', '', 'fly') + padHint('Shift', '', 'boost') + padHint('F', '', 'fire') + padHint('B', '', 'brake') + padHint('Q', '', 'missiles') + padHint('E', '', 'big laser') + padHint('R', '', 'roll') + padHint('G', '', 'shield') + padHint('C', '', 'camera') + padHint('Esc', '', 'pause');
 }
 
 // ------------------------------------------------------------------ resize / loop
@@ -1318,13 +1376,39 @@ function step(dt: number) {
     draw(flightScene, flightCam, fx);
     return;
   }
+  // the walk-in start: Ronnie walks to the suit and climbs in
+  if (screen === 'flight' && walkin && world && pilot) {
+    for (const a of acts) {
+      if (a === 'start') { openPause(); break; }
+      if (a === 'back') { walkin.skip(); break; }
+    }
+    if (screen !== 'flight') return;
+    walkin.update(dt);
+    world.update(dt, flightCam, walkin.kidPosition, ZERO3);
+    grass?.update(dt, walkin.kidPosition, realLook);
+    world.cityLife.screenCam(renderer, walkin.kidPosition);
+    hintEl.textContent = walkin.hint;
+    (objEl.children[0] as HTMLElement).textContent = 'Suit up!';
+    (objEl.children[1] as HTMLElement).textContent = '';
+    (objEl.children[2] as HTMLElement).textContent = '';
+    timerEl.textContent = '';
+    drawMap();
+    fx.speed = 0; fx.mist = 0; for (const h of fx.heat) h.w = 0;
+    const ep = world.env.p;
+    fx.sunWorld = world.env.sunDir; fx.glare = ep.glare; fx.sunCol.set(ep.sunCol); fx.bloom = ep.bloom; fx.bloomT = 1.35;
+    fx.flash = Math.max(0, fx.flash - dt * 2.5);
+    draw(flightScene, flightCam, fx);
+    if (walkin.phase === 'done') finishWalkIn();
+    return;
+  }
   // flight / results
   if (screen === 'results') for (const a of acts) resultsMenu.handle(a);
   if (pilot && mission && world) {
     if (screen === 'flight') {
       for (const a of acts) {
         if (a === 'start') { openPause(); break; }
-        if (a === 'cam') pilot.toggleCam();
+        // Y holds the SHIELD on a pad, so the flight camera is R3 there (C on the keyboard)
+        if ((a === 'cam' && input.lastDevice !== 'pad') || a === 'view') pilot.toggleCam();
         if (a === 'roll') pilot.roll();
         if (a === 'lb') pilot.homingMissiles();
         if (a === 'rb') pilot.bigLaser();
@@ -1338,6 +1422,7 @@ function step(dt: number) {
         fs.wet += ((world.env.p.rain ? 1 : 0) - fs.wet) * (1 - Math.exp(-dt * (world.env.p.rain ? 0.25 : 0.05))); }
       flightSuit!.update(dt);
       world.update(dt, flightCam, pilot.pos, pilot.vel);
+      grass?.update(dt, pilot.pos, realLook);
       world.cityLife.screenCam(renderer, pilot.pos);
       const st = mission.update(dt);
       fun?.update(dt, flightCam);
@@ -1354,13 +1439,18 @@ function step(dt: number) {
       const bb = gauge.querySelector('#boostbar') as HTMLElement;
       (bb.firstChild as HTMLElement).style.transform = `scaleX(${pilot.boostTank.toFixed(3)})`;
       bb.classList.toggle('low', pilot.boostTank < 0.25);
+      const sb = gauge.querySelector('#shieldbar') as HTMLElement;
+      (sb.firstChild as HTMLElement).style.transform = `scaleX(${pilot.shieldEnergy.toFixed(3)})`;
+      sb.classList.toggle('on', pilot.shieldOn);
+      tbShield.classList.toggle('on', pilot.shieldOn);
+      hurtEl.style.opacity = (pilot.hurtT * 0.85).toFixed(3);
       const mk = pilot.missileReady, lk = pilot.megaReady;
       tbMissile.style.setProperty('--k', mk.toFixed(3)); tbMissile.classList.toggle('ready', mk >= 1);
       tbLaser.style.setProperty('--k', lk.toFixed(3)); tbLaser.classList.toggle('ready', lk >= 1);
       drawMap();
       worldSfx.update(dt, pilot, mission, world);
       if (st.done && screen === 'flight') {
-        if (resultT < 0) { resultT = 1.6; showFlash(missionId === 'range' ? 'ALL CLEAR!' : missionId === 'rescue' ? 'EVERYONE SAFE!' : missionId === 'deliver' ? 'ALL DELIVERED!' : 'FINISH!', 1.4); }
+        if (resultT < 0) { resultT = 1.6; showFlash(missionId === 'range' ? 'ALL CLEAR!' : missionId === 'rescue' ? 'EVERYONE SAFE!' : missionId === 'deliver' ? 'ALL DELIVERED!' : missionId === 'sentry' ? 'SENTRIES DOWN!' : 'FINISH!', 1.4); }
       }
       if (resultT > 0 && screen === 'flight') { resultT -= dt; if (resultT <= 0) openResults(); }
     }
@@ -1400,6 +1490,9 @@ async function boot() {
   input.init();
   if (isTouch) input.lastDevice = 'touch';
   await loadSuitLibrary();
+  await loadKidLibrary();
+  await loadSentryModel();
+  setPicture(realLook);
   titleStatus.textContent = 'Building the hangar…';
   await new Promise((r) => setTimeout(r, 30));
   await loadProps();
@@ -1432,7 +1525,7 @@ async function boot() {
   if (TEST) {
     (window as any).__sf = {
       get screen() { return screen; }, get pilot() { return pilot; }, get mission() { return mission; }, get loadout() { return loadout; },
-      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, profile, photo,
+      ws: () => ws, get cine() { return cine; }, startGame, applyPreset, applyPart, selectTab, openMissions, startSuitUp, startFlight, endFlight, get walkin() { return walkin; }, finishWalkIn, setIntro: (m: IntroMode) => { introMode = m; }, openPause, openResults, input, openPhoto, openBoard, get fun() { return fun; }, get grass() { return grass; }, profile, photo,
       renderer, post, get world() { return world; }, get fx() { return fx; }, sfx, Raycaster: THREE.Raycaster,
       /** jump the suit-up show to time t (game paused afterwards until unfreeze) */
       cineTo(t: number) {

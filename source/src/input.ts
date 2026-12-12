@@ -3,7 +3,7 @@
 
 export type Action =
   | 'up' | 'down' | 'left' | 'right'
-  | 'ok' | 'back' | 'start' | 'cam' | 'lb' | 'rb' | 'boost' | 'fire' | 'roll';
+  | 'ok' | 'back' | 'start' | 'cam' | 'view' | 'lb' | 'rb' | 'boost' | 'fire' | 'roll';
 
 export interface Sticks {
   lx: number; ly: number; // left stick, ly +1 = up
@@ -12,6 +12,7 @@ export interface Sticks {
   brake: number;   // 0..1
   boost: boolean;
   fire: boolean;
+  shield: boolean;
 }
 
 const DEAD = 0.18;
@@ -22,14 +23,14 @@ function dz(v: number) {
 
 class Input {
   keys = new Set<string>();
-  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false };
+  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false, shield: false };
   private queue: Action[] = [];
   private padPrev: Record<string, boolean> = {};
   private padRepeat: Record<string, number> = {};
   padConnected = false;
   lastDevice: 'keys' | 'pad' | 'touch' = 'keys';
   // touch values written by the touch overlay
-  touch = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: false, boost: false, brake: false, fire: false, active: false };
+  touch = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: false, boost: false, brake: false, fire: false, shield: false, active: false };
 
   init() {
     addEventListener('keydown', (e) => {
@@ -66,6 +67,7 @@ class Input {
     let brake = k.has('KeyB') || k.has('ControlLeft') ? 1 : 0;
     let boost = k.has('ShiftLeft') || k.has('ShiftRight');
     let fire = k.has('KeyF');
+    let shield = k.has('KeyG');
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
@@ -86,6 +88,7 @@ class Input {
       brake = Math.max(brake, lt);
       if (b(0) > 0.5) boost = true; // A = boost
       if (b(2) > 0.5) fire = true; // X = fire (LB = homing missiles, RB = big laser, as actions)
+      if (b(3) > 0.5) shield = true; // hold Y = SHIELD in flight (Y is still 'cam' in the menus; R3 is the flight camera)
       // menu edges with repeat
       const edge = (name: string, on: boolean, act: Action, repeat = false) => {
         const was = this.padPrev[name];
@@ -104,6 +107,7 @@ class Input {
       edge('b', b(1) > 0.5, 'back');
       edge('broll', b(1) > 0.5, 'roll'); // B = barrel roll in flight
       edge('y', b(3) > 0.5, 'cam');
+      edge('r3', b(11) > 0.5, 'view');
       edge('x', b(2) > 0.5, 'fire');
       edge('lb', b(4) > 0.5, 'lb');
       edge('rb', b(5) > 0.5, 'rb');
@@ -118,9 +122,10 @@ class Input {
       if (t.boost) boost = true;
       if (t.brake) brake = 1;
       if (t.fire) fire = true;
+      if (t.shield) shield = true;
     }
     const c = (v: number) => Math.max(-1, Math.min(1, v));
-    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire };
+    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire, shield };
   }
 
   pressed(): Action[] { const q = this.queue; this.queue = []; return q; }
