@@ -74,10 +74,17 @@ export function cityLand(x: number, z: number, noise: number) {
 }
 
 interface Cell { i: number; j: number; x: number; z: number; kind: 'tower' | 'park' | 'plaza' | 'poi'; poi?: Poi }
-interface Car { a: number; b: number; s: number; len: number; speed: number; v: number; L: number; honkT: number; turn: { p0: THREE.Vector3; p1: THREE.Vector3; p2: THREE.Vector3; len: number; u: number; next: number } | null; type: number; slot: number; pos: THREE.Vector3; yaw: number }
-interface Ped { cross: { id: number; cx: number; cz: number; px: number; pz: number; dx: number; dz: number; side: number; walk: boolean; u: number; jit: number } | null; cell: Cell | null; u: number; dir: number; speed: number; phase: number; yaw: number; pos: THREE.Vector3; still: boolean; ring: number; wave: number; hop: number; slot: number }
+interface Car { a: number; b: number; s: number; len: number; speed: number; v: number; L: number; honkT: number; beep: number; turn: { p0: THREE.Vector3; p1: THREE.Vector3; p2: THREE.Vector3; len: number; u: number; next: number } | null; type: number; slot: number; pos: THREE.Vector3; yaw: number }
+interface Ped { cross: { id: number; cx: number; cz: number; px: number; pz: number; dx: number; dz: number; side: number; walk: boolean; u: number; jit: number } | null; cell: Cell | null; u: number; dir: number; speed: number; phase: number; yaw: number; pos: THREE.Vector3; still: boolean; ring: number; wave: number; hop: number; slot: number;
+  /** Version 23: kid scale, accessory slots, phone slot (-1 none), gather offset/angle/radius, high-five cooldown, selfie arm */
+  kid: number; acc: { inst: Inst; s: number }[]; phone: number; off: THREE.Vector3; ga: number; gr: number; hi5: number; selfie: number; moving: boolean }
 
+export type CityEventFn = (kind: 'word' | 'xp' | 'splash' | 'woof' | 'highfive' | 'beep' | 'flash', pos: THREE.Vector3, text?: string) => void;
 export interface City {
+  /** the game listens here for things that happen in the street */
+  onEvent(fn: CityEventFn): void;
+  /** for test scripts */
+  dbg: { hydrants: { p: THREE.Vector3; t: number; cd: number }[]; peds: Ped[]; dogs: unknown[]; cars: Car[] };
   towerBoxes: THREE.Box3[];
   plaza: THREE.Vector3;
   /** the landmarks that were built (Version 22) */
@@ -124,6 +131,8 @@ class Inst {
 export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (x: number, z: number) => number,
   collide: (b: THREE.Box3, pad?: number) => void, rooftops: THREE.Vector3[], R: () => number, bridgeEnd: THREE.Vector3): City {
   const hi = quality === 'high';
+  /** things that happen in the street, for the game to show (words, sounds, XP) */
+  const ev: { fn: CityEventFn | null } = { fn: null };
   /** street detail (shops, signs, lamps, traffic lights, clutter): hidden from high up or far away */
   const detail: THREE.Object3D[] = [];
   let detailOn = true;
@@ -171,6 +180,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const mid = ['tower_mid_a', 'tower_mid_b', 'tower_round', 'tower_stepped'];
   const low = ['tower_low_a', 'tower_low_b', 'tower_mid_b', 'tower_mid_a'];
   const towerBoxes: THREE.Box3[] = [];
+  const facades: { name: string; tb: THREE.Box3; c: Cell; used: number[]; ry: number; faces: [number, number, number][] }[] = [];
   const byModel = new Map<string, THREE.Matrix4[]>();
   const shopMats: THREE.Matrix4[] = [];
   const roofItems = new Map<string, THREE.Matrix4[]>();
@@ -208,6 +218,8 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     // ---- shops along the bottom of every face (front never closer than the pavement)
     const faces: [number, number, number][] = [[1, 0, tb.max.x - c.x], [-1, 0, c.x - tb.min.x], [0, 1, tb.max.z - c.z], [0, -1, c.z - tb.min.z]];
     let shopFaces = 0;
+    const usedFaces: number[] = [];
+    facades.push({ name, tb, c, used: usedFaces, ry, faces });
     for (const [fx, fz, ext] of faces) {
       if (shopFaces >= (hi ? 2 : 1)) break;   // Version 22: two shop faces per block (one on low) now the city is 3x bigger
       const front = Math.min(ext + 0.12, HB - 2.6);
@@ -220,7 +232,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         const x = c.x + fx * front + (fz ? u : 0), z = c.z + fz * front + (fx ? u : 0);
         shopMats.push(new THREE.Matrix4().compose(new THREE.Vector3(x, CITY_Y + 0.1, z), tmpQ.setFromAxisAngle(UP, yaw).clone(), ONE));
       }
-      shopFaces++;
+      shopFaces++; usedFaces.push(faces.findIndex((f) => f[0] === fx && f[1] === fz));
       const half = n * 3.1;
       const bx = new THREE.Box3(new THREE.Vector3(c.x + fx * (front - 3.2) - (fz ? half : 0), CITY_Y, c.z + fz * (front - 3.2) - (fx ? half : 0)), new THREE.Vector3(c.x + fx * (front - 3.2) + (fz ? half : 0), CITY_Y + 4.4, c.z + fz * (front - 3.2) + (fx ? half : 0)));
       bx.expandByPoint(new THREE.Vector3(c.x + fx * front, CITY_Y + 4.4, c.z + fz * front));
@@ -340,7 +352,8 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   }
 
   // ---------------- the ground layer: roads, lane lines, crossings, pavements, parks, plaza (one mesh)
-  const pos: number[] = [], col: number[] = [];
+  const pos: number[] = [], col: number[] = [], kinds: number[] = [];
+  const cIron = new THREE.Color('#4a4d55'), cDrain = new THREE.Color('#2a2c31');
   const cAsph = new THREE.Color('#3f4550'), cLine = new THREE.Color('#f4f4f0'), cYel = new THREE.Color('#ffd23a'), cPave = new THREE.Color('#c9c6bf'),
     cPave2 = new THREE.Color('#b7b3ab'), cGrass = new THREE.Color('#5cae4a'), cStone = new THREE.Color('#e0d2b6'), cStone2 = new THREE.Color('#c9b48e');
   /** a flat quad: centre, half extents along a unit direction d (u) and its side (v), height above the ground */
@@ -348,7 +361,20 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     const sx = dz, sz = -dx;
     const pts = [[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv]].map(([u, v]) => [cx + dx * u + sx * v, cz + dz * u + sz * v]);
     const y = pts.map(([x, z]) => Math.max(ground(x, z), CITY_Y - 0.4) + h);
-    for (const k of [0, 1, 2, 0, 2, 3]) { pos.push(pts[k][0], y[k], pts[k][1]); col.push(c.r, c.g, c.b); }
+    const kind = kindOf(c);
+    for (const k of [0, 1, 2, 0, 2, 3]) { pos.push(pts[k][0], y[k], pts[k][1]); col.push(c.r, c.g, c.b); kinds.push(kind); }
+  };
+  // Version 23: each surface has a kind so the ground shader can draw its own detail (0 asphalt, 1 paint,
+  // 2 paving slabs, 3 kerb stones, 4 grass, 5 plaza flags, 6 iron)
+  function kindOf(c: THREE.Color) { return c === cAsph ? 0 : c === cLine || c === cYel ? 1 : c === cPave ? 2 : c === cPave2 ? 3 : c === cGrass ? 4 : c === cStone || c === cStone2 ? 5 : 6; }
+  const tri = (pts: number[][], h: number, c: THREE.Color) => {
+    const kind = kindOf(c);
+    // wind it so it faces up: (b - a) x (c - a) must point to +y
+    const [a, b, d] = pts; if ((b[1] - a[1]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[1] - a[1]) < 0) pts = [a, d, b];
+    for (const [x, z] of pts) { pos.push(x, Math.max(ground(x, z), CITY_Y - 0.4) + h, z); col.push(c.r, c.g, c.b); kinds.push(kind); }
+  };
+  const disc = (cx: number, cz: number, r: number, h: number, c: THREE.Color) => {
+    for (let k = 0; k < 8; k++) { const a0 = k / 8 * Math.PI * 2, a1 = (k + 1) / 8 * Math.PI * 2; tri([[cx, cz], [cx + Math.cos(a1) * r, cz + Math.sin(a1) * r], [cx + Math.cos(a0) * r, cz + Math.sin(a0) * r]], h, c); }
   };
   for (const [a, b] of segs) {
     const A = nodes[a], B = nodes[b];
@@ -366,7 +392,17 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         quad(cx, cz, dx, dz, 1.4, 0.32, 0.071, cLine);
       }
       quad(mx + dx * end * (G / 2 - 9.2), mz + dz * end * (G / 2 - 9.2), dx, dz, 0.15, ROAD / 2 - 0.3, 0.07, cYel);
+      // a painted arrow in the lane heading for this junction (we drive on the left)
+      const tx = dx * end, tz = dz * end, lx = tz, lz = -tx;
+      const ax = mx + tx * (G / 2 - 14) + lx * LANE, az = mz + tz * (G / 2 - 14) + lz * LANE;
+      quad(ax, az, tx, tz, 1.1, 0.13, 0.072, cLine);
+      tri([[ax + tx * 1.9, az + tz * 1.9], [ax + tx * 0.9 + lx * 0.5, az + tz * 0.9 + lz * 0.5], [ax + tx * 0.9 - lx * 0.5, az + tz * 0.9 - lz * 0.5]], 0.072, cLine);
+      // kerb drains
+      const side = end * (ROAD / 2 - 0.28);
+      quad(mx + dx * end * 4 + dz * side, mz + dz * end * 4 - dx * side, dx, dz, 0.45, 0.2, 0.073, cDrain);
     }
+    // a manhole cover somewhere along the road
+    { const u = (R() - 0.5) * (G - 22), sd = (R() < 0.5 ? -1 : 1) * (R() < 0.5 ? 0 : LANE); disc(mx + dx * u + dz * sd, mz + dz * u - dx * sd, 0.42, 0.074, cIron); }
   }
   for (const p of POIS) {
     if (!cells.some((c) => c.poi === p)) continue;
@@ -391,8 +427,43 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const gg = new THREE.BufferGeometry();
   gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   gg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  gg.setAttribute('aKind', new THREE.Float32BufferAttribute(kinds, 1));
   gg.computeVertexNormals();
   const groundMat = new THREE.MeshPhongMaterial({ vertexColors: true, specular: new THREE.Color(0), shininess: 50, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  groundMat.onBeforeCompile = (sh) => {
+    sh.vertexShader = 'attribute float aKind; varying float vKind; varying vec3 vGPos;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vKind = aKind; vGPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+    sh.fragmentShader = `varying float vKind; varying vec3 vGPos;
+      float gH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float gN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(gH(i), gH(i + vec2(1, 0)), f.x), mix(gH(i + vec2(0, 1)), gH(i + vec2(1, 1)), f.x), f.y); }
+      ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      {
+        vec2 p = vGPos.xz; float k = floor(vKind + 0.5); float m = 1.0;
+        if (k < 0.5) {
+          // asphalt: fine grit, repaired patches, hairline cracks, darker oily strips down the lanes
+          m = 0.9 + gH(floor(p * 9.0)) * 0.12 + (gN(p * 0.9) - 0.5) * 0.12;
+          float patchN = gN(p * 0.11 + 7.0); if (patchN > 0.72) m *= 0.86;
+          float cr = abs(gN(p * 0.6 + 3.1) - 0.5); m *= 1.0 - smoothstep(0.02, 0.0, cr) * 0.35 * step(0.55, gN(p * 0.13));
+        } else if (k < 1.5) {
+          m = 0.9 + gN(p * 3.0) * 0.12; if (gN(p * 1.7 + 5.0) > 0.78) m *= 0.8;           // worn paint
+        } else if (k < 2.5) {
+          vec2 q = p / 0.9; vec2 f = fract(q);                                              // square paving slabs
+          float edge = step(f.x, 0.05) + step(f.y, 0.05);
+          m = 0.92 + gH(floor(q)) * 0.12 - min(edge, 1.0) * 0.16 + (gN(p * 4.0) - 0.5) * 0.05;
+        } else if (k < 3.5) {
+          vec2 q = vec2(p.x + p.y) / 1.0; m = 0.94 + gH(floor(q)) * 0.08 - step(fract(q.x), 0.05) * 0.18;   // kerb stones
+        } else if (k < 4.5) {
+          m = 0.85 + gN(p * 0.5) * 0.25 + gH(floor(p * 6.0)) * 0.08;                       // grass
+        } else if (k < 5.5) {
+          vec2 q = p / vec2(1.6, 1.1); q.x += step(1.0, mod(floor(q.y), 2.0)) * 0.5; vec2 f = fract(q);   // plaza flagstones
+          m = 0.9 + gH(floor(q)) * 0.14 - min(step(f.x, 0.03) + step(f.y, 0.04), 1.0) * 0.18;
+        } else {
+          vec2 f = fract(p * 3.0); m = 0.85 + step(0.5, f.x) * 0.2;                          // iron
+        }
+        diffuseColor.rgb *= m;
+      }`);
+  };
   const groundMesh = new THREE.Mesh(gg, groundMat);
   groundMesh.receiveShadow = true;
   group.add(groundMesh);
@@ -613,6 +684,107 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
     for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) addC('market_stall', P.x + sx * 11.2, P.z + sz * 11.2, Math.atan2(-sx, -sz) + Math.PI / 4 * 0);
     for (const v of vents) addC('street_vent', v.x, v.z, R() * 3, v.y - 0.04);
   }
+  // ---------------- Version 23 street detail (Blender, tools/blender/city_detail.py): trees in grates along
+  // the kerbs, hydrants, red phone boxes, bike racks, planters, and cafe tables outside cafes and bakeries
+  const hydrants: { p: THREE.Vector3; t: number; cd: number }[] = [];
+  const streetTrees: THREE.Matrix4[] = [];
+  segs.forEach(([a, b], k) => {
+    const A = nodes[a], B = nodes[b];
+    const dx = Math.sign(B.x - A.x), dz = Math.sign(B.z - A.z), px = dz, pz = -dx;
+    const mx = (A.x + B.x) / 2, mz = (A.z + B.z) / 2;
+    const lampSide = k % 2 ? 1 : -1, other = -lampSide;
+    const at = (u: number, side: number, off: number) => [mx + dx * u + px * side * (ROAD / 2 + off), mz + dz * u + pz * side * (ROAD / 2 + off)];
+    const face = (side: number) => Math.atan2(-px * side, -pz * side);
+    if (k % (hi ? 2 : 3) === 0) for (const [u, sd] of [[11.5, lampSide], [-11.5, other]] as const) {
+      const [x, z] = at(u, sd, 1.15);
+      addC('tree_grate', x, z, 0, CITY_Y + 0.1);
+      const sc = 0.42 + R() * 0.12;
+      streetTrees.push(new THREE.Matrix4().compose(new THREE.Vector3(x, CITY_Y + 0.1, z), tmpQ.setFromAxisAngle(UP, R() * 6.28).clone(), new THREE.Vector3(sc, sc, sc)));
+    }
+    if (k % 3 === 1) { const [x, z] = at(2.5, other, 0.45); addC('hydrant', x, z, face(other)); hydrants.push({ p: new THREE.Vector3(x, CITY_Y + 0.1, z), t: 0, cd: 0 }); }
+    if (k % 11 === 5) { const [x, z] = at(8.5, lampSide, 0.9); addC('phone_box', x, z, face(lampSide)); collide(new THREE.Box3(new THREE.Vector3(x - 0.55, CITY_Y, z - 0.55), new THREE.Vector3(x + 0.55, CITY_Y + 2.6, z + 0.55))); }
+    if (k % 13 === 7) { const [x, z] = at(-8.5, lampSide, 0.75); addC('bike_rack', x, z, face(lampSide) + Math.PI / 2); }
+    if (k % 9 === 4) { const [x, z] = at(8, other, 0.8); addC('planter', x, z, face(other) + Math.PI / 2); }
+  });
+  {
+    // cafe tables outside the PIZZA, CAFE, BAKERY and ICE CREAM shops
+    const cafeIdx = new Set([0, 2, 3, 12]);
+    shopMats.forEach((m, k) => {
+      if (!cafeIdx.has(signIdx[k]) || (!hi && k % 2)) return;
+      for (const sx of [-1.7, 1.7]) {
+        tmpV.set(sx, 0, 1.25).applyMatrix4(m);
+        addC('cafe_set', tmpV.x, tmpV.z, R() * 0.6 - 0.3, CITY_Y + 0.1);
+      }
+    });
+  }
+  if (streetTrees.length) {
+    const st = new Inst(group, 'round_tree', streetTrees.length, { shadow: hi });
+    streetTrees.forEach((m, k) => st.set(k, m)); st.done(); for (const im of st.meshes) { im.computeBoundingSphere(); im.frustumCulled = true; }
+    detail.push(...st.meshes);
+  }
+  // ---------------- facades: fire escapes up the brick buildings, balconies on the flats, and window
+  // cleaners' cradles on the tall glass towers
+  const fireMs: THREE.Matrix4[] = [], balcMs: THREE.Matrix4[] = [];
+  const cradles: { pos: THREE.Vector3; n: THREE.Vector3; yaw: number; y0: number; y1: number; u: number; dir: number; wave: number; said: number }[] = [];
+  for (const f of facades) {
+    const free = [0, 1, 2, 3].filter((i) => !f.used.includes(i));
+    if (!free.length) continue;
+    const fi = free[Math.floor(R() * free.length)];
+    const [fx, fz, ext] = f.faces[fi];
+    const yaw = Math.atan2(fx, fz);
+    const wx = f.c.x + fx * ext, wz = f.c.z + fz * ext;
+    const span = fx ? f.tb.max.z - f.tb.min.z : f.tb.max.x - f.tb.min.x;
+    const top = f.tb.max.y;
+    if (f.name.startsWith('brick')) {
+      for (let y = CITY_Y + 3; y + 3.5 < top - 0.5; y += 3.5) fireMs.push(new THREE.Matrix4().compose(new THREE.Vector3(wx, y, wz), tmpQ.setFromAxisAngle(UP, yaw).clone(), ONE));
+    } else if (f.name === 'tower_mid_a' || f.name === 'tower_low_b' || f.name === 'tower_low_a') {
+      const cols = Math.min(3, Math.floor(span / 5.5));
+      for (let y = CITY_Y + 9; y < top - 3; y += 6) for (let q = 0; q < cols; q++) {
+        const u = (q - (cols - 1) / 2) * 5.5;
+        balcMs.push(new THREE.Matrix4().compose(new THREE.Vector3(wx + (fz ? u : 0), y, wz + (fx ? u : 0)), tmpQ.setFromAxisAngle(UP, yaw).clone(), ONE));
+      }
+    } else if ((f.name === 'tower_glass' || f.name === 'tower_stepped') && cradles.length < (hi ? 10 : 5) && top - CITY_Y > 60) {
+      cradles.push({ pos: new THREE.Vector3(wx + fx * 0.05, 0, wz + fz * 0.05), n: new THREE.Vector3(fx, 0, fz), yaw, y0: CITY_Y + 12, y1: Math.min(top - 4, CITY_Y + 90), u: R(), dir: R() < 0.5 ? 1 : -1, wave: 0, said: 0 });
+    }
+  }
+  const fireInst = new Inst(group, 'fire_escape', Math.max(1, fireMs.length), { shadow: hi });
+  fireMs.forEach((m, k) => fireInst.set(k, m)); fireInst.done();
+  const balcInst = new Inst(group, 'balcony', Math.max(1, balcMs.length), { shadow: false });
+  balcMs.forEach((m, k) => balcInst.set(k, m)); balcInst.done();
+  for (const [inst, n] of [[fireInst, fireMs.length], [balcInst, balcMs.length]] as const) for (const im of inst.meshes) { im.count = n; im.computeBoundingSphere(); im.frustumCulled = true; }
+  detail.push(...fireInst.meshes, ...balcInst.meshes);
+  const cradleInst = new Inst(group, 'cradle', Math.max(1, cradles.length), { shadow: false, tint: ['tint'] });
+  const overalls = ['#ff8514', '#2f7fe0', '#3fa34d', '#ffd23a'].map((c) => new THREE.Color(c));
+  cradles.forEach((_, k) => cradleInst.color(k, 'tint', overalls[k % overalls.length]));
+  for (const im of cradleInst.meshes) im.count = cradles.length;
+  const cableGeo = new THREE.BufferGeometry(); cableGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(Math.max(1, cradles.length) * 12), 3));
+  const cables = new THREE.LineSegments(cableGeo, new THREE.LineBasicMaterial({ color: '#30343c' })); cables.frustumCulled = false; group.add(cables);
+  const moveCradles = (dt: number, cam: THREE.Vector3, player: THREE.Vector3 | null) => {
+    const cp = cableGeo.attributes.position as THREE.BufferAttribute;
+    cradles.forEach((c, k) => {
+      const near = player ? Math.hypot(player.x - c.pos.x, player.z - c.pos.z) < 32 && Math.abs(player.y - (c.y0 + (c.y1 - c.y0) * c.u)) < 22 : false;
+      if (near) {
+        c.wave += dt;
+        if (c.said <= 0) { c.said = 40; ev.fn?.('word', new THREE.Vector3(c.pos.x + c.n.x * 2, c.y0 + (c.y1 - c.y0) * c.u + 3, c.pos.z + c.n.z * 2), 'HELLO UP THERE!'); }
+      } else {
+        c.wave = 0;
+        c.u += c.dir * dt * 0.6 / (c.y1 - c.y0);
+        if (c.u > 1) { c.u = 1; c.dir = -1; } else if (c.u < 0) { c.u = 0; c.dir = 1; }
+      }
+      c.said = Math.max(0, c.said - dt);
+      const y = c.y0 + (c.y1 - c.y0) * c.u;
+      const sway = near ? Math.sin(c.wave * 6) * 0.12 : Math.sin(t * 0.7 + k) * 0.03;
+      tmpQ.setFromEuler(new THREE.Euler(0, c.yaw, sway));
+      cradleInst.set(k, tmpM.compose(tmpV.set(c.pos.x, y, c.pos.z), tmpQ, ONE));
+      const sx = Math.cos(c.yaw) * 1.9, sz = -Math.sin(c.yaw) * 1.9;
+      const ox = c.n.x * 0.4, oz = c.n.z * 0.4;
+      cp.setXYZ(k * 4, c.pos.x + sx + ox, y + 1.05, c.pos.z + sz + oz); cp.setXYZ(k * 4 + 1, c.pos.x + sx + ox, c.y1 + 6, c.pos.z + sz + oz);
+      cp.setXYZ(k * 4 + 2, c.pos.x - sx + ox, y + 1.05, c.pos.z - sz + oz); cp.setXYZ(k * 4 + 3, c.pos.x - sx + ox, c.y1 + 6, c.pos.z - sz + oz);
+    });
+    cradleInst.done(); cp.needsUpdate = true;
+    void cam;
+  };
+  moveCradles(0, new THREE.Vector3(), null);
   function plaza0() { return new THREE.Vector3(plazaCell.x, CITY_Y, plazaCell.z); }
   const stallTint = ['#e23a3a', '#2f7fe0', '#3fa34d', '#ff8514'].map((c) => new THREE.Color(c));
   for (const [nm, mats] of clutter) {
@@ -797,7 +969,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       const [a, b] = segs[Math.floor(R() * segs.length)];
       const fw = R() < 0.5;
       const sp = t.speed * (0.85 + R() * 0.3);
-      cars.push({ a: fw ? a : b, b: fw ? b : a, s: R() * (G - 16), len: G - 10, speed: sp, v: sp, L: t.L, honkT: 0, turn: null, type: ti, slot: k, pos: new THREE.Vector3(), yaw: 0 });
+      cars.push({ a: fw ? a : b, b: fw ? b : a, s: R() * (G - 16), len: G - 10, speed: sp, v: sp, L: t.L, honkT: 0, beep: 0, turn: null, type: ti, slot: k, pos: new THREE.Vector3(), yaw: 0 });
       if (ti === 0) carInst[0].color(k, 'car_paint', paints[k % paints.length]);
     }
   });
@@ -841,10 +1013,22 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
   const peds: Ped[] = [];
   const jids = [...junction.keys()];
   const walkCells = cells.filter((c) => !c.poi);
+  // busier streets downtown and in the old town, so there is always a crowd where the suit lands
+  const busyCells = walkCells.filter((c) => Math.hypot(c.x - DISTRICTS[0].x, c.z - DISTRICTS[0].z) < 190 || Math.hypot(c.x - DISTRICTS[1].x, c.z - DISTRICTS[1].z) < 110);
+  const extras: { acc: number[]; ph: THREE.Color; ac: THREE.Color; phone: boolean }[] = [];
   for (let k = 0; k < NPED; k++) {
     const atPlaza = k < NPLAZA, crosser = !atPlaza && k < NPLAZA + NCROSS && jids.length > 0;
-    const cell = atPlaza ? plazaCell : walkCells[Math.floor(R() * walkCells.length)];
+    const pool = busyCells.length && R() < 0.5 ? busyCells : walkCells;
+    const cell = atPlaza ? plazaCell : pool[Math.floor(R() * pool.length)];
     const pc = cloth[Math.floor(R() * cloth.length)], ps = skin[Math.floor(R() * skin.length)], ph = hair[Math.floor(R() * hair.length)], pp = pants[Math.floor(R() * pants.length)];
+    // Version 23 extras: some kids, hair styles, hats, bags, glasses (all Blender props)
+    const kidK = R() < (atPlaza || crosser ? 0.1 : 0.15) ? 0.66 + R() * 0.08 : 1;
+    const accK: number[] = [];
+    const hr = R();
+    if (hr < 0.22) accK.push(2); else if (hr < 0.36) accK.push(3); else if (hr < 0.44) accK.push(4);
+    if (!accK.includes(3) && !accK.includes(4)) { const ht = R(); if (ht < 0.18) accK.push(0); else if (ht < 0.26) accK.push(1); }
+    if (R() < (kidK < 1 ? 0.4 : 0.18)) accK.push(5); else if (kidK === 1 && R() < 0.12) accK.push(6);
+    if (kidK === 1 && R() < 0.14) accK.push(7);
     for (const inst of [pBody, pArm]) { inst.color(k, 'ped_cloth', pc); inst.color(k, 'ped_skin', ps); inst.color(k, 'ped_hair', ph); inst.color(k, 'ped_pants', pp); }
     for (const l of [k * 2, k * 2 + 1]) { pLeg.color(l, 'ped_pants', pp); }
     let cross: Ped['cross'] = null;
@@ -854,9 +1038,56 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       const dx = Math.sign(N.x - J.x), dz = Math.sign(N.z - J.z);
       cross = { id, cx: J.x + dx * 7, cz: J.z + dz * 7, px: dz, pz: -dx, dx, dz, side: R() < 0.5 ? 1 : -1, walk: false, u: 0, jit: (R() - 0.5) * 2.4 };
     }
-    peds.push({ cross, cell, u: R() * 100, dir: R() < 0.5 ? 1 : -1, speed: 1.0 + R() * 0.6, phase: R() * 6.28, yaw: 0, pos: new THREE.Vector3(), still: !crosser && R() < 0.1, ring: atPlaza ? 7.5 + R() * 4.5 : 0, wave: 0, hop: 0, slot: k });
+    peds.push({ cross, cell, u: R() * 100, dir: R() < 0.5 ? 1 : -1, speed: 1.0 + R() * 0.6, phase: R() * 6.28, yaw: 0, pos: new THREE.Vector3(), still: !crosser && R() < 0.1, ring: atPlaza ? 7.5 + R() * 4.5 : 0, wave: 0, hop: 0, slot: k,
+      kid: kidK, acc: [], phone: -1, off: new THREE.Vector3(), ga: (R() - 0.5) * 1.2, gr: 3.8 + R() * 2.8, hi5: 0, selfie: 0, moving: false });
+    extras.push({ acc: accK, ph, ac: cloth[Math.floor(R() * cloth.length)], phone: R() < 0.3 });
   }
   pBody.done(); pLeg.done(); pArm.done();
+  // ---- Version 23: accessories, phones and dogs (Blender props from city_detail.glb), one instanced mesh each
+  const ACC = ['acc_cap', 'acc_beanie', 'acc_ponytail', 'acc_longhair', 'acc_bun', 'acc_backpack', 'acc_bag', 'acc_glasses'];
+  const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+  const accCount = ACC.map((_, i) => extras.filter((e) => e.acc.includes(i)).length);
+  const accInst = ACC.map((n, i) => new Inst(group, n, Math.max(1, accCount[i]), { tint: ['ped_cloth', 'ped_hair'] }));
+  const accUsed = ACC.map(() => 0);
+  const phoneInst = new Inst(group, 'acc_phone', Math.max(1, extras.filter((e) => e.phone).length));
+  let phones = 0;
+  for (const inst of [...accInst, phoneInst]) for (let i = 0; i < inst.count; i++) inst.set(i, ZERO);
+  extras.forEach((e, k) => {
+    const p = peds[k];
+    for (const i of e.acc) {
+      const s = accUsed[i]++;
+      accInst[i].color(s, 'ped_cloth', e.ac); accInst[i].color(s, 'ped_hair', e.ph);
+      p.acc.push({ inst: accInst[i], s });
+    }
+    if (e.phone) p.phone = phones++;
+  });
+  for (const inst of [...accInst, phoneInst]) inst.done();
+  // dogs out for a walk with grown-up walkers
+  const NDOG = hi ? 26 : 12;
+  const owners = peds.filter((p) => !p.cross && !p.ring && !p.still && p.kid === 1);
+  const furs = ['#c98d4a', '#f2ede2', '#2a2420', '#8a5a32', '#d8c08a', '#6b6f78'].map((c) => new THREE.Color(c));
+  const dogs = Array.from({ length: Math.min(NDOG, owners.length) }, (_, k) => ({ o: owners[Math.floor(k * owners.length / NDOG)], slot: k, hop: 0, cd: 0, yaw: 0, ph: R() * 6.28, sz: 0.85 + R() * 0.35 }));
+  const dogInst = new Inst(group, 'dog_body', Math.max(1, dogs.length), { tint: ['dog_fur'] });
+  const dogLeg = new Inst(group, 'dog_leg', Math.max(1, dogs.length) * 4, { tint: ['dog_fur'] });
+  dogs.forEach((d) => { const c = furs[Math.floor(R() * furs.length)]; dogInst.color(d.slot, 'dog_fur', c); for (let l = 0; l < 4; l++) dogLeg.color(d.slot * 4 + l, 'dog_fur', c); });
+  dogInst.done(); dogLeg.done();
+  // water from burst hydrants, and phone camera flashes in a selfie crowd
+  const NJET = 3, PJ = hi ? 160 : 90;
+  const jetPos = new Float32Array(NJET * PJ * 3).fill(-9999);
+  const jetG = new THREE.BufferGeometry(); jetG.setAttribute('position', new THREE.BufferAttribute(jetPos, 3));
+  const dropTex = poolTexFn();
+  const jetPts = new THREE.Points(jetG, new THREE.PointsMaterial({ map: dropTex, color: new THREE.Color('#e4f6ff'), size: 0.55, transparent: true, opacity: 0.9, depthWrite: false }));
+  jetPts.frustumCulled = false; group.add(jetPts);
+  const jetSeed = Array.from({ length: PJ }, (_, i) => ({ a: Math.random() * 6.28, sp: i % 3 === 0 ? 0.05 + Math.random() * 0.25 : 0.5 + Math.random() * 1.1, up: i % 3 === 0 ? 9 + Math.random() * 2 : 6 + Math.random() * 3, o: Math.random() }));
+  const NFL = 14;
+  const flPos = new Float32Array(NFL * 3).fill(-9999);
+  const flG = new THREE.BufferGeometry(); flG.setAttribute('position', new THREE.BufferAttribute(flPos, 3));
+  const flPts = new THREE.Points(flG, new THREE.PointsMaterial({ map: dropTex, color: new THREE.Color('#ffffff'), size: 1.1, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  flPts.frustumCulled = false; group.add(flPts);
+  const flLife = new Float32Array(NFL); let flNext = 0;
+  const tmpB = new THREE.Vector3(), lastP = new THREE.Vector3(1e9, 0, 0), goalV = new THREE.Vector3(), handV = new THREE.Vector3(), scaleV = new THREE.Vector3();
+  let maxFall = 0, wasDown = true, anchorOn = false;
+  const anchor = new THREE.Vector3();
   const KERB = ROAD / 2 + 0.9;
   /** where a person is: pavement loop, round the fountain, or on/at a crossing */
   const pedPoint = (p: Ped, out: THREE.Vector3) => {
@@ -908,6 +1139,8 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
 
   return {
     towerBoxes, plaza, landmarks, craneSpots,
+    onEvent(fn: CityEventFn) { ev.fn = fn; },
+    dbg: { hydrants, peds, dogs, cars },
     setSky(p: SkyPreset, sunDir: THREE.Vector3) {
       night = p.night || 0; rain = p.rain || 0;
       if (lampMat?.userData.base) lampMat.color.copy(lampMat.userData.base).multiplyScalar(night > 0 ? 3.4 : 1);
@@ -943,6 +1176,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       t += dt;
       const dc = cityDist(cam.x, cam.z);
       if (wheel && wheel.hub.distanceToSquared(cam) < 900 * 900) setWheel(t);
+      if (cradles.length && dc < 400) moveCradles(dt, cam, player);
       const showDetail = cam.y < CITY_Y + (hi ? 260 : 190) && dc < (hi ? 240 : 160);
       if (showDetail !== detailOn) { detailOn = showDetail; for (const o of detail) o.visible = showDetail; }
       if (search.im.visible) sweep(t);
@@ -973,6 +1207,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         onSeg.clear();
         for (const c of cars) if (!c.turn) { const k = segKey(c.a, c.b); let l = onSeg.get(k); if (!l) onSeg.set(k, l = []); l.push(c); }
         hornT -= dt;
+        const stopFor = player && player.y < CITY_Y + 2.5 && player.y > CITY_Y - 2 ? player : null;
         for (const c of cars) {
           prev.copy(c.pos);
           if (!c.turn) {
@@ -988,6 +1223,17 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
               const stopS = c.len - 5.5 - c.L / 2;
               if (st !== 0 && c.s < stopS + 0.3 && !(st === 1 && stopS - c.s < c.v * 0.7)) vmax = Math.min(vmax, Math.sqrt(Math.max(0, 2 * 4.5 * (stopS - c.s))));
             }
+            // Version 23: stop for the suit standing in the road, then a friendly BEEP BEEP
+            if (stopFor) {
+              const A = nodes[c.a], B = nodes[c.b], L = Math.hypot(B.x - A.x, B.z - A.z) || 1;
+              const fx = (B.x - A.x) / L, fz = (B.z - A.z) / L, rx = stopFor.x - c.pos.x, rz = stopFor.z - c.pos.z;
+              const al = rx * fx + rz * fz;
+              if (al > 1 && al < (anchorOn ? 28 : 20) && Math.abs(rx * fz - rz * fx) < (anchorOn ? 8 : 2.6)) {
+                vmax = Math.min(vmax, Math.sqrt(Math.max(0, 2 * 7 * (al - c.L / 2 - (anchorOn ? 9 : 2.5)))));
+                if (c.beep <= 0 && c.v < 1.5) { c.beep = 12; sfx.carHorn(c.pos, c.type === 2); ev.fn?.('beep', tmpB.copy(c.pos).setY(c.pos.y + 2.4), 'BEEP BEEP!'); }
+              }
+            }
+            if (c.beep > 0) c.beep -= dt;
             c.v = vmax < c.v ? Math.max(vmax, c.v - 10 * dt) : Math.min(vmax, c.v + 3.2 * dt);
             c.s += c.v * dt;
             if (c.s >= c.len) {
@@ -1027,9 +1273,48 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
       }
       // ---- people, pigeons, balloons (only when close enough to see them)
       const pedVis = dc < 240;
-      if (pedVis !== pedsOn) { pedsOn = pedVis; for (const i of [pBody, pLeg, pArm, bInst, wInst, balloonInst]) i.visible(pedVis); }
-      if (!pedVis) { sfx.cityBed(0, 0); return; }
+      if (pedVis !== pedsOn) { pedsOn = pedVis; for (const i of [pBody, pLeg, pArm, bInst, wInst, balloonInst, ...accInst, phoneInst, dogInst, dogLeg]) i.visible(pedVis); jetPts.visible = flPts.visible = pedVis; }
+      if (!pedVis) { sfx.cityBed(0, 0); lastP.x = 1e9; return; }
       const near = player && player.y < CITY_Y + 24;
+      // Version 23: the suit standing in the street (people crowd round for selfies), and hard landings
+      const down = !!player && player.y < CITY_Y + 1.4 && player.y > CITY_Y - 2;
+      let superLand = false;
+      if (player) {
+        const vy = lastP.x < 1e8 ? (lastP.y - player.y) / Math.max(dt, 1e-3) : 0;
+        if (!down) maxFall = Math.max(maxFall, vy);
+        else { if (!wasDown && maxFall > 13) superLand = true; maxFall = 0; }
+        wasDown = down;
+      }
+      // fire hydrants: bump into one fast (or land hard right by it) and it bursts into a fountain
+      const pSpeed = player && lastP.x < 1e8 ? Math.hypot(player.x - lastP.x, player.z - lastP.z) / Math.max(dt, 1e-3) : 0;
+      const jets: typeof hydrants = [];
+      for (const h of hydrants) {
+        if (h.cd > 0) h.cd -= dt;
+        if (h.t > 0) { h.t -= dt; if (jets.length < NJET) jets.push(h); continue; }
+        if (!player || h.cd > 0 || player.y > CITY_Y + 2.5) continue;
+        const dx = player.x - h.p.x, dz = player.z - h.p.z;
+        if (Math.abs(dx) > 7 || Math.abs(dz) > 7) continue;
+        const d = Math.hypot(dx, dz);
+        if ((d < 1.5 && pSpeed > 3.5) || (d < 7 && superLand)) {
+          h.t = 11; h.cd = 30; ev.fn?.('splash', h.p, 'SPLOOSH!');
+          if (jets.length < NJET) jets.push(h);
+        }
+      }
+      for (let j = 0; j < NJET; j++) {
+        const h = jets[j];
+        for (let i = 0; i < PJ; i++) {
+          const o = (j * PJ + i) * 3;
+          if (!h) { jetPos[o + 1] = -9999; continue; }
+          const sd = jetSeed[i], T = ((t * 0.8 + sd.o) % 1) * 1.6, k = Math.min(1, h.t / 2);
+          const y = h.p.y + 0.75 + sd.up * k * T - 4.9 * T * T;
+          jetPos[o] = h.p.x + Math.cos(sd.a) * sd.sp * T; jetPos[o + 1] = Math.max(CITY_Y + 0.05, y); jetPos[o + 2] = h.p.z + Math.sin(sd.a) * sd.sp * T;
+        }
+      }
+      jetG.attributes.position.needsUpdate = true;
+      const kidsGo = jets[0] || null;
+      // the crowd gathers round where the suit stopped (and only moves on if it walks well away), so you can walk up for high fives
+      if (!down) anchorOn = false;
+      else if (!anchorOn || Math.hypot(player!.x - anchor.x, player!.z - anchor.z) > 7) { anchor.copy(player!); anchorOn = true; }
       let crowd = 0, landed = 0;
       for (const p of peds) {
         pedPoint(p, prev);
@@ -1038,6 +1323,20 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
         const toP = near ? Math.hypot(player!.x - prev.x, player!.z - prev.z) : 1e9;
         const x = p.cross;
         const onRoad = !!x && x.walk;
+        if (p.hi5 > 0) p.hi5 -= dt;
+        // where this person wants to be instead of their usual walk: round the suit, or (kids) round a burst hydrant
+        let goal: THREE.Vector3 | null = null, look: THREE.Vector3 | null = null, selfie = false;
+        if (!onRoad) {
+          if (p.kid < 1 && kidsGo && Math.abs(kidsGo.p.x - prev.x) < 22 && Math.abs(kidsGo.p.z - prev.z) < 22) {
+            const a = Math.atan2(prev.z - kidsGo.p.z, prev.x - kidsGo.p.x) + p.ga, r = 1.7 + (p.gr - 3.8) * 0.4;
+            goal = goalV.set(kidsGo.p.x + Math.cos(a) * r, 0, kidsGo.p.z + Math.sin(a) * r); look = kidsGo.p;
+          } else if (anchorOn && toP < 40) {
+            const a = Math.atan2(prev.z - anchor.z, prev.x - anchor.x) + p.ga * 0.5;
+            goal = goalV.set(anchor.x + Math.cos(a) * p.gr, 0, anchor.z + Math.sin(a) * p.gr); look = player; selfie = true;
+          }
+        }
+        const held = !!goal || p.off.x !== 0 || p.off.z !== 0;
+        if (held) walking = false;
         if (toP < 18 && !onRoad) {
           // the suit is here! stop, turn to look, wave (and the odd excited hop)
           walking = false;
@@ -1052,7 +1351,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
             walking = false;
             if (p.wave < 0.05) wantYaw = Math.atan2(-x.px * x.side, -x.pz * x.side);
             const ws = walkSince(x.id);
-            if (ws >= 0 && ws < 0.9 && toP >= 18) { x.walk = true; x.u = 0; }
+            if (ws >= 0 && ws < 0.9 && toP >= 18 && !held) { x.walk = true; x.u = 0; }
           } else {
             walking = true;
             x.u += dt * 2.25 / (2 * KERB);
@@ -1061,7 +1360,7 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
           pedPoint(p, p.pos);
           if (x.walk) wantYaw = Math.atan2(-x.px * x.side, -x.pz * x.side);
           if (x.walk) p.phase += dt * 2.25 * 5.2;
-          else p.phase += (Math.round(p.phase / Math.PI) * Math.PI - p.phase) * Math.min(1, dt * 6);
+          else if (!held) p.phase += (Math.round(p.phase / Math.PI) * Math.PI - p.phase) * Math.min(1, dt * 6);
         } else if (walking) {
           p.u += p.speed * p.dir * dt;
           pedPoint(p, p.pos);
@@ -1070,26 +1369,96 @@ export function buildCity(group: THREE.Group, quality: 'low' | 'high', ground: (
           p.phase += dt * p.speed * 5.2;
         } else {
           p.pos.copy(prev);
-          p.phase += (Math.round(p.phase / Math.PI) * Math.PI - p.phase) * Math.min(1, dt * 6);
+          if (!held) p.phase += (Math.round(p.phase / Math.PI) * Math.PI - p.phase) * Math.min(1, dt * 6);
         }
+        // walk (hurry) to the gathering spot, or stroll back to the pavement afterwards
+        p.moving = false;
+        let arrived = false;
+        if (goal) {
+          const dx = goal.x - prev.x - p.off.x, dz = goal.z - prev.z - p.off.z, dd = Math.hypot(dx, dz);
+          if (dd > 0.25) { const st = Math.min(dd, (p.kid < 1 ? 3.2 : 2.4) * dt); p.off.x += dx / dd * st; p.off.z += dz / dd * st; p.moving = true; wantYaw = Math.atan2(dx, dz); }
+          else { arrived = true; wantYaw = Math.atan2(look!.x - prev.x - p.off.x, look!.z - prev.z - p.off.z); }
+        } else if (held) {
+          const dd = Math.hypot(p.off.x, p.off.z);
+          if (dd < 0.06) p.off.set(0, 0, 0);
+          else { const st = Math.min(dd, 1.5 * dt); p.off.x -= p.off.x / dd * st; p.off.z -= p.off.z / dd * st; p.moving = true; wantYaw = Math.atan2(-p.off.x, -p.off.z); }
+        }
+        if (p.moving) p.phase += dt * (p.kid < 1 ? 3.2 : 2.4) * 5.2;
+        p.pos.x += p.off.x; p.pos.z += p.off.z;
+        if (arrived) {
+          if (!selfie) { if (p.hop <= 0 && Math.random() < dt * 1.5) p.hop = 0.45; }           // splashing about in the water
+          else if (p.phone < 0) p.wave = Math.max(p.wave, Math.sin(t * 0.8 + p.slot) > 0 ? 1 : 0);
+          // walk right up to someone and they give the suit a high five
+          if (selfie && p.hi5 <= 0 && Math.hypot(player!.x - p.pos.x, player!.z - p.pos.z) < 1.6) {
+            p.hi5 = 25; p.hop = 0.45; p.wave = 1;
+            ev.fn?.('highfive', handV.set(p.pos.x, p.pos.y + 2.2 * p.kid, p.pos.z), 'HIGH FIVE!');
+          }
+        }
+        p.selfie += ((arrived && selfie && p.phone >= 0 && p.hi5 < 22 ? 1 : 0) - p.selfie) * Math.min(1, dt * 4);
         if (p.pos.distanceToSquared(cam) < 24 * 24) crowd++;
         let d = wantYaw - p.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
         p.yaw += d * Math.min(1, dt * 8);
         let hy = 0;
         if (p.hop > 0) { p.hop -= dt; const u = 1 - p.hop / 0.45; hy = Math.sin(Math.max(0, u) * Math.PI) * 0.35; }
-        const sw = Math.sin(p.phase) * 0.55 * (walking ? 1 : 0.0);
-        const bob = walking ? Math.abs(Math.cos(p.phase)) * 0.045 : 0;
-        bodyM.compose(tmpV.set(p.pos.x, p.pos.y + bob + hy, p.pos.z), tmpQ.setFromAxisAngle(UP, p.yaw), ONE);
+        const gait = walking || p.moving || onRoad;
+        const sw = Math.sin(p.phase) * (p.moving ? 0.75 : 0.55) * (gait ? 1 : 0.0);
+        const bob = gait ? Math.abs(Math.cos(p.phase)) * 0.045 : 0;
+        bodyM.compose(tmpV.set(p.pos.x, p.pos.y + bob + hy, p.pos.z), tmpQ.setFromAxisAngle(UP, p.yaw), scaleV.setScalar(p.kid));
         pBody.set(p.slot, bodyM);
+        for (const a of p.acc) a.inst.set(a.s, bodyM);
         legM.makeTranslation(hipL.x, hipL.y, hipL.z).multiply(xRot.makeRotationX(sw));
         pLeg.set(p.slot * 2, tmpM.multiplyMatrices(bodyM, legM));
         legM.makeTranslation(hipR.x, hipR.y, hipR.z).multiply(xRot.makeRotationX(-sw));
         pLeg.set(p.slot * 2 + 1, tmpM.multiplyMatrices(bodyM, legM));
-        const armSwing = xRot.makeRotationX(-sw * 0.8);
-        const waveA = p.wave * (2.5 + Math.sin(t * 9 + p.slot) * 0.35);
+        const armSwing = xRot.makeRotationX(-sw * 0.8 - p.selfie * 2.1);
+        const waveA = p.wave * (1 - p.selfie) * (2.5 + Math.sin(t * 9 + p.slot) * 0.35);
         tmpM2.makeTranslation(shoulder.x, shoulder.y, shoulder.z).multiply(rotZ.makeRotationZ(waveA)).multiply(armSwing);
-        pArm.set(p.slot, tmpM.multiplyMatrices(bodyM, tmpM2));
+        tmpM.multiplyMatrices(bodyM, tmpM2);
+        pArm.set(p.slot, tmpM);
+        if (p.phone >= 0) {
+          phoneInst.set(p.phone, p.selfie > 0.05 ? tmpM : ZERO);
+          // click! a phone camera flash now and then
+          if (p.selfie > 0.9 && Math.random() < dt * 0.3) {
+            handV.set(0, -0.6, 0.1).applyMatrix4(tmpM);
+            flPos[flNext * 3] = handV.x; flPos[flNext * 3 + 1] = handV.y; flPos[flNext * 3 + 2] = handV.z; flLife[flNext] = 0.12;
+            flNext = (flNext + 1) % NFL;
+            ev.fn?.('flash', handV);
+          }
+        }
       }
+      for (let i = 0; i < NFL; i++) if (flLife[i] > 0) { flLife[i] -= dt; if (flLife[i] <= 0) flPos[i * 3 + 1] = -9999; }
+      flG.attributes.position.needsUpdate = true;
+      for (const inst of accInst) inst.done();
+      phoneInst.done();
+      // dogs trot beside their owners, and bounce and bark when the suit comes close
+      for (const dg of dogs) {
+        const o = dg.o, cy = Math.cos(o.yaw), sy = Math.sin(o.yaw);
+        const px = o.pos.x + cy * 0.75 + sy * 0.3, pz = o.pos.z - sy * 0.75 + cy * 0.3;
+        const dP = player ? Math.hypot(player.x - px, player.z - pz) : 1e9;
+        const excited = !!player && player.y < CITY_Y + 6 && dP < 10;
+        let want = o.yaw;
+        if (excited) {
+          want = Math.atan2(player!.x - px, player!.z - pz);
+          if (dg.hop <= 0) dg.hop = 0.3;
+          if (dg.cd <= 0) { dg.cd = 16 + Math.random() * 6; ev.fn?.('woof', handV.set(px, CITY_Y + 1.2, pz), 'WOOF!'); }
+        }
+        if (dg.cd > 0) dg.cd -= dt;
+        let dd = want - dg.yaw; dd = Math.atan2(Math.sin(dd), Math.cos(dd)); dg.yaw += dd * Math.min(1, dt * 7);
+        let hy = 0;
+        if (dg.hop > 0) { dg.hop -= dt; hy = Math.sin((1 - dg.hop / 0.3) * Math.PI) * 0.18; }
+        const go = o.moving || (!o.still && !o.cross && o.wave < 0.1 && o.off.x === 0 && o.off.z === 0 && !excited);
+        dg.ph += dt * (go ? 11 : 0);
+        bodyM.compose(tmpV.set(px, CITY_Y + 0.1 + hy, pz), tmpQ.setFromAxisAngle(UP, dg.yaw), scaleV.setScalar(dg.sz));
+        dogInst.set(dg.slot, bodyM);
+        for (let l = 0; l < 4; l++) {
+          const sx = l & 1 ? 0.09 : -0.09, sz = l < 2 ? 0.22 : -0.22;
+          const swing = Math.sin(dg.ph + (l === 0 || l === 3 ? 0 : Math.PI)) * (go ? 0.6 : 0);
+          legM.makeTranslation(sx, 0.3, sz).multiply(xRot.makeRotationX(swing));
+          dogLeg.set(dg.slot * 4 + l, tmpM.multiplyMatrices(bodyM, legM));
+        }
+      }
+      dogInst.done(); dogLeg.done();
+      if (player) lastP.copy(player);
       pBody.done(); pLeg.done(); pArm.done();
       // the crowd cheers when the suit lands among them
       cheerCd -= dt;

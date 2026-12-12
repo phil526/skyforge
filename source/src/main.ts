@@ -1142,6 +1142,19 @@ function ensureWorld() {
   if (world) return;
   flightScene = new THREE.Scene();
   world = buildWorld(flightScene, quality, skyId);
+  // Version 23: things that happen in the street (selfies, high fives, hydrants, dogs, cars stopping)
+  {
+    let flashCd = 0, woofCd = 0;
+    world.cityLife.onEvent((kind, p, text) => {
+      if (!pilot || screen !== 'flight') return;
+      const now = performance.now();
+      if (kind === 'flash') { if (now > flashCd) { flashCd = now + 450; sfx.shutter(); } return; }
+      if (kind === 'woof') { if (now < woofCd) return; woofCd = now + 5000; sfx.woof(); }
+      if (kind === 'splash') { sfx.splash(1); gainXP(5); }
+      if (kind === 'highfive') { sfx.chime([784, 1175], 0.07, 0.14); gainXP(3); }
+      if (text) pilot.word(text, p, kind === 'splash' ? { size: 44, fill: '#bfe9ff', burst: '#2f9fe0' } : kind === 'highfive' ? { size: 38, fill: '#ffd23a', burst: '#ff8514' } : { size: 30, fill: '#ffffff' }, true);
+    });
+  }
   buildRange(world);
   patchScene(flightScene);
   grass = new Grass(flightScene, quality, world.launchDir);
