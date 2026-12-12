@@ -857,7 +857,7 @@ const ROOM_TIPS: Record<string, string> = {
 const RIVET_TIPS = [
   'Hi Ronnie! The holo table shows every mission. Walk up and press A!',
   'Try the Holo Deck! Level 1 is easy, level 10 is super hard.',
-  'Hold SHIELD to bounce the drone bolts back at them!',
+  'Press SHIELD for 10 seconds of cover. It bounces drone bolts back at them!',
   'The lift in the Machine Hall goes down to the hangar.',
   'Your medals and postcards go in the Trophy Room.',
   'Feeling sleepy? A nap in your room turns day into night!',

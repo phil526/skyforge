@@ -15,7 +15,7 @@ export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: strin
   { id: 'rescue', name: 'Rescue Run', blurb: 'Five people need help. Pick them up and fly them to the Rocket pad.', icon: '✚', medals: [150, 220, 320] },
   { id: 'range', name: 'Target Range', blurb: 'Pop 20 balloons and training drones. No weapon? Fly into them!', icon: '◉', medals: [60, 90, 130] },
   { id: 'deliver', name: 'Rooftop Delivery', blurb: 'Grab pizzas and parcels at the plaza and drop them on five rooftops.', icon: '📦', medals: [100, 150, 220] },
-  { id: 'sentry', name: 'Sentry Sweep', blurb: 'Red sentry drones guard four islands. Hold SHIELD to block their bolts and bounce them back!', icon: '⛨', medals: [140, 210, 300] },
+  { id: 'sentry', name: 'Sentry Sweep', blurb: 'Red sentry drones guard four islands. Press SHIELD to block their bolts and bounce them back!', icon: '⛨', medals: [140, 210, 300] },
   { id: 'valley', name: 'Valley Run', blurb: 'Race up the Jungle Valley: low along the river, round the rock spires and up the big waterfall.', icon: '⛰', medals: [40, 55, 80] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
@@ -566,7 +566,7 @@ export class Mission {
       for (const t of this.targets) if (t.alive) { const d = t.obj.position.distanceTo(p.pos); if (d < bd) { bd = d; best = t.obj.position; } }
       if (this.id === 'sentry') {
         target = best;
-        hint = this.sentries!.blocks < 3 ? 'Hold SHIELD to block the red bolts. FIRE back!' : 'Shielded bolts bounce back at the sentries!';
+        hint = this.sentries!.blocks < 3 ? 'Press SHIELD to block the red bolts. FIRE back!' : 'Shielded bolts bounce back at the sentries!';
         if (this.count >= this.total && !this.done) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
       } else if (this.id === 'range') {
         target = best;

@@ -106,7 +106,7 @@ class Input {
       if (rt > 0.3 || b(2) > 0.5) fire = true; // RT = fire (X still works too)
       if (lt > 0.3) aim = true; // LT = aim over the shoulder (the suit hovers while aiming in the air)
       if (b(4) > 0.5) boost = true; // LB = boost in the air, sprint on the ground
-      if (b(3) > 0.5) shield = true; // hold Y = SHIELD in flight (Y is still 'cam' in the menus; R3 is the flight camera)
+      if (b(3) > 0.5) shield = true; // Y = SHIELD in flight (one press, 10 s) (Y is still 'cam' in the menus; R3 is the flight camera)
       // menu edges with repeat
       const edge = (name: string, on: boolean, act: Action, repeat = false) => {
         const was = this.padPrev[name];
