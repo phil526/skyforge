@@ -138,8 +138,20 @@ export const KID_STAND: Pose = { upperarm_L: { z: 0.1 }, upperarm_R: { z: -0.1 }
 const KID_THUMBS: Pose = { ...KID_STAND, upperarm_R: { x: -1.2, z: -0.3 }, forearm_R: { x: -1.1 }, head: { x: -0.15 } };
 
 // ------------------------------------------------------------------ the walk-in start
-/** the suit stands open on the apron; Ronnie walks up behind it, steps in, the plates close, the visor lights */
-interface Plate { o: THREE.Object3D; base: THREE.Vector3; baseR: THREE.Euler; off: THREE.Vector3; rot: THREE.Vector3; delay: number }
+// Version 29, after the reference clip: the suit stands closed on the trail. When Ronnie reaches the ring behind it,
+// the back opens in stages (the two back shells lift and spread, the back of the body, arms and legs swing open like
+// doors, the helmet's back tips up, the boot heels drop), he walks up behind it and steps up into it, then the plates
+// close one by one from the boots to the helmet, the visor lights, and the suit drops into a ready-for-take-off crouch.
+//
+// The suit's parts are single shells, so the opening is made here: each shell's triangles are sorted into front and
+// back halves (back halves split left and right), the halves are drawn as their own meshes, and each back half hangs
+// from a hinge. A dark lining is drawn on the inside of the inner body so the open suit looks hollow, not see-through.
+type PanelKind = 'door' | 'hatch' | 'heel' | 'pack';
+interface Panel {
+  g: THREE.Group; seg: string; kind: PanelKind; side: number;
+  pivotJ: THREE.Vector3; base: THREE.Quaternion; openQ: THREE.Quaternion; pop: THREE.Vector3;
+  open: [number, number]; close: [number, number]; k: number;
+}
 const SUIT_READY: Pose = {
   ...POSES.stand,
   upperarm_L: { x: -0.05, z: 0.32 }, upperarm_R: { x: -0.05, z: -0.32 }, forearm_L: { x: -0.3 }, forearm_R: { x: -0.3 },
@@ -150,6 +162,39 @@ const SUIT_FLEX: Pose = {
   upperarm_L: { x: -0.25, z: 0.5 }, upperarm_R: { x: -0.25, z: -0.5 }, forearm_L: { x: -1.5 }, forearm_R: { x: -1.5 },
   torso: { x: -0.08 }, head: { x: -0.12, y: 0.25 },
 };
+/** knees bent, fists back, eyes up: ready for take-off (the root drops READY_DROP so the boots stay on the ground) */
+const SUIT_LAUNCH: Pose = {
+  ...POSES.stand,
+  thigh_L: { x: -0.45, z: 0.12 }, thigh_R: { x: -0.45, z: -0.12 }, shin_L: { x: 0.8 }, shin_R: { x: 0.8 }, foot_L: { x: -0.35 }, foot_R: { x: -0.35 },
+  torso: { x: 0.2 }, head: { x: -0.3 }, upperarm_L: { x: 0.35, z: 0.42 }, upperarm_R: { x: 0.35, z: -0.42 }, forearm_L: { x: -0.7 }, forearm_R: { x: -0.7 },
+};
+const READY_DROP = 0.065;
+/** how high Ronnie stands inside the suit (on its foot plates), so his head sits in the suit's neck */
+const KID_LIFT = 0.1;
+// Ronnie's poses for the climb in
+const KID_LOOKUP: Pose = { ...KID_STAND, head: { x: -0.45 }, torso: { x: -0.06 } };
+const KID_STEP_R: Pose = { ...KID_STAND, thigh_R: { x: -1.25, z: -0.05 }, shin_R: { x: 1.35 }, foot_R: { x: -0.2 }, torso: { x: 0.18 }, upperarm_L: { x: -0.4, z: 0.25 }, upperarm_R: { x: 0.4, z: -0.25 }, head: { x: -0.1 } };
+const KID_STEP_L: Pose = { ...KID_STAND, thigh_L: { x: -1.2, z: 0.05 }, shin_L: { x: 1.3 }, foot_L: { x: -0.2 }, torso: { x: 0.14 }, upperarm_L: { x: 0.35, z: 0.25 }, upperarm_R: { x: -0.35, z: -0.25 }, head: { x: -0.1 } };
+/** arms out and down into the suit's sleeves, chin up */
+const KID_SLEEVES: Pose = { ...KID_STAND, upperarm_L: { x: -0.08, z: 0.42 }, upperarm_R: { x: -0.08, z: -0.42 }, forearm_L: { x: -0.35 }, forearm_R: { x: -0.35 }, head: { x: -0.12 }, thigh_L: { z: 0.08 }, thigh_R: { z: -0.08 } };
+
+const SPLIT_SEGS = ['pelvis', 'torso', 'head', 'upperarm_L', 'upperarm_R', 'forearm_L', 'forearm_R', 'thigh_L', 'thigh_R', 'shin_L', 'shin_R', 'foot_L', 'foot_R'];
+// when each segment's panels open and close (seconds into those phases)
+const OPEN_AT: Record<string, [number, number]> = {
+  pack: [0.3, 1.1], torso: [0.6, 1.4], head: [0.8, 1.5], pelvis: [0.95, 1.6], upperarm: [1.0, 1.7], forearm: [1.05, 1.75],
+  thigh: [1.05, 1.75], shin: [1.15, 1.85], foot: [1.45, 1.95],
+};
+const CLOSE_AT: Record<string, [number, number]> = {
+  foot: [0.0, 0.32], shin: [0.15, 0.55], thigh: [0.3, 0.7], pelvis: [0.45, 0.85], forearm: [0.55, 0.92], upperarm: [0.6, 0.97],
+  torso: [0.85, 1.3], pack: [1.3, 1.8], head: [1.8, 2.12],
+};
+const OPEN_T = 2.4, CLOSE_T = 2.85, READY_T = 2.1;
+const segGroup = (seg: string) => seg.replace(/_[LR]$/, '');
+const ease = (u: number) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+/** opening: quick start, a small overshoot, settle */
+const easeOpen = (u: number) => { if (u <= 0) return 0; if (u >= 1) return 1; const c1 = 1.1, c3 = c1 + 1; return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2); };
+/** closing: slow start, then slams home */
+const easeClose = (u: number) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * u);
 
 export class WalkIn {
   kid = new Kid();
@@ -164,17 +209,21 @@ export class WalkIn {
   private camYaw: number;
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
-  private plates: Plate[] = [];
-  private open = 1;
+  private orb = { phi: 0, R: 3, H: 1.6, lookH: 1.2, ahead: 0 };
+  private panels: Panel[] = [];
+  private hidden: THREE.Object3D[] = [];
+  private made: THREE.Object3D[] = [];
+  private lining: THREE.MeshStandardMaterial | null = null;
   private steam: Particles;
   private pad: THREE.Group; private padMat: THREE.MeshBasicMaterial;
   private arrow: THREE.Mesh;
-  private enterFrom = new THREE.Vector3(); private enterYaw = 0;
+  private path: THREE.Vector3[] = []; private pathLen = 0; private walkDur = 1;
   private idleT = 0; private waved = false; private steamT = 0;
-  private clanked = 0; private visorDone = false;
+  private cues = new Set<string>();
+  private lift = 0;
   shake = 0;
 
-  /** `at` (Version 26, the lair): Ronnie is already behind the suit; it opens up and he climbs straight in */
+  /** `at` (Version 26, the lair): Ronnie is already beside the suit; it opens up and he climbs straight in */
   constructor(private scene: THREE.Scene, private suit: Suit, private world: World, private cam: THREE.PerspectiveCamera, private scale: number,
     at?: { suit: THREE.Vector3; kid: THREE.Vector3; yaw: number; kidYaw: number; camPos: THREE.Vector3; camLook: THREE.Vector3 }) {
     this.yaw = world.launchDir;
@@ -192,19 +241,17 @@ export class WalkIn {
     this.kidYaw = this.yaw; this.camYaw = this.yaw;
     if (at) { this.yaw = at.yaw; this.suitAt.copy(at.suit); this.kidPos.copy(at.kid); this.kidYaw = at.kidYaw; this.camYaw = at.yaw; }
     scene.add(this.kid.root);
-    this.steam = new Particles(260, false);
+    this.steam = new Particles(320, false);
     scene.add(this.steam.points);
-    // the suit, standing open
+    // the suit, standing closed with its visor dark, waiting
     suit.root.position.copy(this.suitAt);
     suit.root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
     suit.setPose(SUIT_READY, 30);
     suit.setFlames(0, false, 0, 0.016);
     suit.setGimbal(0, 0);
     for (let i = 0; i < 40; i++) suit.update(0.05);
-    this.collectPlates();
-    this.applyOpen(1);
     suit.visorOn.value = 0.08;
-    // a glowing step-in pad behind the suit, and an arrow over it
+    // a glowing step-in ring behind the suit, and an arrow over it
     this.padMat = new THREE.MeshBasicMaterial({ color: '#40f2ff', transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 });
     this.pad = new THREE.Group();
     this.pad.add(new THREE.Mesh(new THREE.RingGeometry(0.42, 0.5, 40).rotateX(-Math.PI / 2), this.padMat));
@@ -219,75 +266,196 @@ export class WalkIn {
     this.kid.root.rotation.y = this.kidYaw;
     // camera starts behind Ronnie looking past him at the suit
     this.walkCamWant(this.camPos, this.camLook);
-    if (at) {
-      this.camPos.copy(at.camPos); this.camLook.copy(at.camLook);
-      this.phase = 'open'; this.applyOpen(0); this.hint = 'Suiting up!';
-      this.enterFrom.copy(this.kidPos); this.enterYaw = this.kidYaw;
-    }
+    if (at) { this.camPos.copy(at.camPos); this.camLook.copy(at.camLook); this.startOpen(); }
     cam.position.copy(this.camPos); cam.lookAt(this.camLook);
     sfx.hiss(0.6);
   }
 
   private fwd(out = new THREE.Vector3()) { return out.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
-  /** the spot just behind the suit where Ronnie steps in */
-  private entryPoint() { return this.suitAt.clone().addScaledVector(this.fwd(), -0.75 * this.scale); }
+  private right(out = new THREE.Vector3()) { return out.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw)); }
+  /** the ring behind the suit where the suit-up starts */
+  private entryPoint() { return this.suitAt.clone().addScaledVector(this.fwd(), -1.55 * this.scale); }
+  /** just behind the suit's heels, where Ronnie stops before he steps up */
+  private heelPoint() { return this.suitAt.clone().addScaledVector(this.fwd(), -0.5 * this.scale); }
 
-  private collectPlates() {
+  // -------------------------------------------------------------- the opening shell
+  private buildPanels() {
     const s = this.suit;
-    const jointSet = new Set(Object.values(s.joints));
-    const pack = new Set(s.getParts('pack'));
+    const jointSet = new Set<THREE.Object3D>(Object.values(s.joints));
     const flames = new Set<THREE.Object3D>(s.flames);
     s.root.updateWorldMatrix(true, true);
-    const inv = new THREE.Matrix4().copy(s.root.matrixWorld).invert();
-    const box = new THREE.Box3(), c = new THREE.Vector3();
-    for (const [name, j] of Object.entries(s.joints)) {
+    const invRoot = new THREE.Matrix4().copy(s.root.matrixWorld).invert();
+    const rootQ = new THREE.Quaternion(); s.root.getWorldQuaternion(rootQ);
+    const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3(), cen = new THREE.Vector3();
+    this.lining = new THREE.MeshStandardMaterial({ color: '#0d0f12', roughness: 0.9, metalness: 0.0, side: THREE.BackSide });
+    for (const seg of SPLIT_SEGS) {
+      const j = s.joints[seg];
+      if (!j) continue;
+      // every mesh of this segment's shells
+      const meshes: { m: THREE.Mesh; pack: boolean; base: boolean }[] = [];
       for (const o of [...j.children]) {
-        if (jointSet.has(o as THREE.Group) || flames.has(o) || o === s.muzzleObj || (o as THREE.Sprite).isSprite) continue;
-        box.setFromObject(o);
-        if (box.isEmpty()) continue;
-        box.getCenter(c).applyMatrix4(inv);
-        const off = new THREE.Vector3(), rot = new THREE.Vector3();
-        const side = Math.abs(c.x) > 0.04 ? Math.sign(c.x) : 0;
-        let delay = 0;
-        // (no rotations: a plate's origin sits at the suit's feet, so turning it would swing it far away)
-        if (pack.has(o)) { off.set(0, 0.12, -0.42); delay = 0.25; }
-        else if (name === 'head') { off.set(0, 0.24, -0.06); delay = 0.32; }
-        else if (name === 'torso') { off.set(side * 0.16, 0.03, c.z < -0.02 ? -0.3 : 0.1); delay = 0.12; }
-        else if (name === 'pelvis') { off.set(side * 0.1, 0, -0.1); delay = 0.06; }
-        else if (name.startsWith('upperarm') || name.startsWith('forearm')) { off.set(side * 0.14, 0.02, -0.1); delay = 0.08; }
-        else if (name.startsWith('thigh') || name.startsWith('shin')) { off.set(side * 0.09, 0, -0.12); delay = 0; }
-        else if (name.startsWith('wing')) { off.set(side * 0.08, 0.08, -0.22); delay = 0.25; }
-        else continue;   // feet stay planted
-        // the offsets are in suit space; plates hang from posed joints, so turn them into the joint's frame
-        const jq = new THREE.Quaternion(); j.getWorldQuaternion(jq);
-        const rq = new THREE.Quaternion(); s.root.getWorldQuaternion(rq);
-        const local = off.clone().applyQuaternion(rq).applyQuaternion(jq.clone().invert());
-        // the root is scaled, joint space is not: offsets are in suit units already
-        this.plates.push({ o, base: o.position.clone(), baseR: o.rotation.clone(), off: local, rot, delay });
+        if (jointSet.has(o) || flames.has(o) || o === s.muzzleObj || (o as THREE.Sprite).isSprite || !o.visible) continue;
+        const pack = o.name.startsWith('pack__'), base = o.name.startsWith('base__');
+        o.traverse((c) => {
+          const m = c as THREE.Mesh;
+          if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh || (m as THREE.SkinnedMesh).isSkinnedMesh || !m.visible || Array.isArray(m.material)) return;
+          if (!m.geometry.attributes.position) return;
+          meshes.push({ m, pack, base });
+        });
+      }
+      if (!meshes.length) continue;
+      // the segment's middle (packs left out, they hang off the back)
+      const box = new THREE.Box3();
+      for (const { m, pack } of meshes) {
+        if (pack) continue;
+        m.geometry.computeBoundingBox();
+        box.union(m.geometry.boundingBox!.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld)));
+      }
+      if (box.isEmpty()) for (const { m } of meshes) { m.geometry.computeBoundingBox(); box.union(m.geometry.boundingBox!.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld))); }
+      const c = box.getCenter(new THREE.Vector3());
+      const g = segGroup(seg);
+      // sort triangles into front / back-left / back-right (heads and heels: one back piece; packs: left and right)
+      const keyOf = (pack: boolean, x: number, z: number): string => {
+        if (pack) return x < c.x ? 'packA' : 'packB';
+        if (z > c.z + (g === 'head' ? 0.0 : 0.01)) return 'front';
+        if (g === 'head' || g === 'foot') return 'back';
+        return x < c.x ? 'backA' : 'backB';
+      };
+      const lists: { m: THREE.Mesh; base: boolean; idx: Record<string, number[]> }[] = [];
+      const boxes: Record<string, THREE.Box3> = {};
+      for (const { m, pack, base } of meshes) {
+        const geo = m.geometry, P = geo.attributes.position as THREE.BufferAttribute, I = geo.index;
+        const n = I ? I.count : P.count;
+        const ms = new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld);
+        const idx: Record<string, number[]> = {};
+        for (let t = 0; t + 2 < n; t += 3) {
+          const ia = I ? I.getX(t) : t, ib = I ? I.getX(t + 1) : t + 1, ic = I ? I.getX(t + 2) : t + 2;
+          va.fromBufferAttribute(P, ia).applyMatrix4(ms); vb.fromBufferAttribute(P, ib).applyMatrix4(ms); vc.fromBufferAttribute(P, ic).applyMatrix4(ms);
+          cen.copy(va).add(vb).add(vc).multiplyScalar(1 / 3);
+          const key = keyOf(pack, cen.x, cen.z);
+          (idx[key] ||= []).push(ia, ib, ic);
+          if (key !== 'front') { const b = (boxes[key] ||= new THREE.Box3()); b.expandByPoint(va); b.expandByPoint(vb); b.expandByPoint(vc); }
+        }
+        lists.push({ m, base, idx });
+      }
+      // a hinge for each back piece
+      const groups: Record<string, THREE.Group> = {};
+      const jInv = new THREE.Matrix4().copy(j.matrixWorld).invert();
+      const jQ = new THREE.Quaternion(); j.getWorldQuaternion(jQ);
+      const baseQ = jQ.clone().invert().multiply(rootQ);   // the hinge's axes line up with the suit's
+      for (const [key, b] of Object.entries(boxes)) {
+        const side = key.endsWith('A') ? -1 : key.endsWith('B') ? 1 : 0;
+        const piv = new THREE.Vector3(), openQ = new THREE.Quaternion(), pop = new THREE.Vector3();
+        let kind: PanelKind = 'door';
+        const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
+        if (key.startsWith('pack')) {
+          // the two back shells lift up and spread, hinged along their top front edge (the clip's big moment)
+          kind = 'pack';
+          piv.set(side > 0 ? b.min.x : b.max.x, b.max.y, b.max.z);
+          openQ.setFromAxisAngle(Z, -side * 0.75).multiply(new THREE.Quaternion().setFromAxisAngle(X, 0.45));
+          pop.set(side * 0.08, 0.16, -0.2);
+        } else if (key === 'back' && g === 'head') {
+          kind = 'hatch';
+          piv.set(c.x, b.max.y, b.max.z);
+          openQ.setFromAxisAngle(X, 1.05);
+          pop.set(0, 0.04, -0.02);
+        } else if (key === 'back') {
+          kind = 'heel';
+          piv.set(c.x, b.min.y, b.max.z);
+          openQ.setFromAxisAngle(X, -0.85);
+        } else {
+          // a door on the outside edge of the back half, swinging out and back
+          piv.set(side > 0 ? b.max.x : b.min.x, (b.min.y + b.max.y) / 2, b.max.z);
+          const ang = g === 'torso' ? 1.4 : g === 'pelvis' ? 1.0 : g === 'thigh' ? 1.0 : g === 'shin' ? 0.8 : 0.65;
+          openQ.setFromAxisAngle(Y, -side * ang);
+          pop.set(side * 0.015, 0, -0.02);
+        }
+        const pg = new THREE.Group();
+        const pivJ = piv.clone().applyMatrix4(s.root.matrixWorld).applyMatrix4(jInv);
+        pg.position.copy(pivJ); pg.quaternion.copy(baseQ);
+        j.add(pg); pg.updateWorldMatrix(false, false);
+        groups[key] = pg;
+        this.made.push(pg);
+        const sg = g === 'torso' && key.startsWith('pack') ? 'pack' : g;
+        this.panels.push({ g: pg, seg, kind, side, pivotJ: pivJ, base: baseQ.clone(), openQ, pop: pop.multiplyScalar(this.scale > 0 ? 1 : 1), open: OPEN_AT[sg] || [0.6, 1.4], close: CLOSE_AT[sg] || [0.5, 1], k: 0 });
+      }
+      // the new meshes: front halves stay where the shell was, back halves ride their hinges
+      for (const { m, base, idx } of lists) {
+        const keys = Object.keys(idx);
+        if (keys.length === 1 && keys[0] === 'front' && !base) continue;   // nothing behind: leave the shell alone
+        m.visible = false; this.hidden.push(m);
+        for (const key of keys) {
+          const ng = new THREE.BufferGeometry();
+          for (const [name, attr] of Object.entries(m.geometry.attributes)) ng.setAttribute(name, attr);
+          ng.setIndex(idx[key]);
+          ng.boundingSphere = m.geometry.boundingSphere || (m.geometry.computeBoundingSphere(), m.geometry.boundingSphere);
+          const parts: THREE.Mesh[] = [new THREE.Mesh(ng, m.material)];
+          // the inside of the inner body, dark with a soft blue glow, so the open suit looks hollow
+          if (base && (m.material as THREE.Material).type !== 'ShaderMaterial' && (m.material as THREE.Material).type !== 'MeshBasicMaterial') parts.push(new THREE.Mesh(ng, this.lining));
+          for (const nm of parts) {
+            nm.castShadow = m.castShadow; nm.receiveShadow = m.receiveShadow; nm.renderOrder = m.renderOrder; nm.frustumCulled = false;
+            const parent = key === 'front' ? m.parent! : groups[key];
+            parent.updateWorldMatrix(true, false);
+            const local = new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(m.matrixWorld);
+            local.decompose(nm.position, nm.quaternion, nm.scale);
+            parent.add(nm);
+            this.made.push(nm);
+          }
+        }
       }
     }
   }
 
-  /** e = 1 fully open, 0 closed; each plate closes on its own little delay so it clamps in a ripple */
-  private applyOpen(e: number) {
-    for (const p of this.plates) {
-      const k = Math.max(0, Math.min(1, e));
-      p.o.position.copy(p.base).addScaledVector(p.off, k);
-      p.o.rotation.set(p.baseR.x + p.rot.x * k, p.baseR.y + p.rot.y * k, p.baseR.z + p.rot.z * k);
+  /** set each panel from a 0..1 openness */
+  private setPanel(p: Panel, k: number) {
+    p.k = k;
+    const q = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), p.openQ, Math.max(0, k));
+    p.g.quaternion.copy(p.base).multiply(q);
+    const popK = Math.min(1, Math.max(0, k) * 4);
+    p.g.position.copy(p.pivotJ).add(p.pop.clone().applyQuaternion(p.base).multiplyScalar(popK));
+  }
+  private openAt(t: number) {
+    for (const p of this.panels) {
+      const [a, b] = p.open;
+      // every lock pops a little at the very start, then the panel swings on its own beat
+      const unlock = 0.05 * ease(t / 0.25);
+      this.setPanel(p, Math.max(unlock, easeOpen((t - a) / (b - a))));
     }
   }
-
-  private closeAt(u: number) {
-    // u 0..1 over the close: plates go in a ripple from the legs up to the helmet
-    for (const p of this.plates) {
-      const v = Math.max(0, Math.min(1, (u - p.delay) / 0.55));
-      // ease in, then a hard clamp with a tiny overshoot
-      const c1 = 1.70158 * 0.6, c3 = c1 + 1;
-      const e = v <= 0 ? 0 : 1 + c3 * Math.pow(v - 1, 3) + c1 * Math.pow(v - 1, 2);
-      const k = 1 - e;
-      p.o.position.copy(p.base).addScaledVector(p.off, k);
-      p.o.rotation.set(p.baseR.x + p.rot.x * k, p.baseR.y + p.rot.y * k, p.baseR.z + p.rot.z * k);
+  private closeAt(t: number) {
+    for (const p of this.panels) {
+      const [a, b] = p.close;
+      this.setPanel(p, 1 - easeClose((t - a) / (b - a)));
     }
+  }
+  private panelPoint(seg: string) {
+    const j = this.suit.joints[seg];
+    return j ? j.getWorldPosition(new THREE.Vector3()).addScaledVector(this.fwd(), -0.22 * this.scale) : this.suitMid;
+  }
+
+  private startOpen() {
+    this.phase = 'open'; this.t = 0; this.cues.clear();
+    this.hint = 'Suiting up!';
+    if (!this.panels.length) this.buildPanels();
+    this.initOrbit();
+    sfx.hiss(0.8);
+  }
+
+  private startEnter() {
+    this.phase = 'enter'; this.t = 0; this.cues.clear();
+    // walk to just behind the heels; from in front of the suit (the lair) go round its side first
+    const f = this.fwd(), r = this.right();
+    const rel = this.kidPos.clone().sub(this.suitAt).setY(0);
+    this.path = [this.kidPos.clone()];
+    if (rel.dot(f) > -0.35 * this.scale) {
+      const side = rel.dot(r) >= 0 ? 1 : -1;
+      this.path.push(this.suitAt.clone().addScaledVector(r, side * 1.05 * this.scale).addScaledVector(f, -0.2));
+      this.path.push(this.suitAt.clone().addScaledVector(r, side * 0.6 * this.scale).addScaledVector(f, -1.0 * this.scale));
+    }
+    this.path.push(this.heelPoint());
+    this.pathLen = 0;
+    for (let i = 1; i < this.path.length; i++) this.pathLen += this.path[i].distanceTo(this.path[i - 1]);
+    this.walkDur = Math.max(0.5, this.pathLen / 1.3);
   }
 
   private walkCamWant(pos: THREE.Vector3, look: THREE.Vector3) {
@@ -296,6 +464,29 @@ export class WalkIn {
     const g = Math.max(this.world.groundAt(pos.x, pos.z), 0) + 0.6;
     if (pos.y < g) pos.y = g;
     look.set(this.kidPos.x + Math.sin(this.camYaw) * 2.2, this.kidPos.y + 1.15, this.kidPos.z + Math.cos(this.camYaw) * 2.2);
+  }
+
+  /** the camera circles the suit: phi 0 = straight behind it, + = round to its right */
+  private initOrbit() {
+    const f = this.fwd(), r = this.right(), sc = this.scale;
+    const rel = this.camPos.clone().sub(this.suitAt);
+    const hx = rel.dot(r), hz = -rel.dot(f);
+    this.orb.R = Math.max(1.5, Math.hypot(hx, hz)) / sc;
+    this.orb.phi = Math.atan2(hx, hz);
+    this.orb.H = rel.y / sc;
+    this.orb.lookH = (this.camLook.y - this.suitAt.y) / sc;
+    this.orb.ahead = 0;
+  }
+  private orbit(dt: number, want: { phi: number; R: number; H: number; lookH: number; ahead?: number }, rate = 2.2) {
+    const w = 1 - Math.exp(-dt * rate), o = this.orb, sc = this.scale;
+    o.phi += (want.phi - o.phi) * w; o.R += (want.R - o.R) * w; o.H += (want.H - o.H) * w; o.lookH += (want.lookH - o.lookH) * w; o.ahead += ((want.ahead || 0) - o.ahead) * w;
+    const f = this.fwd(), r = this.right();
+    this.camPos.copy(this.suitAt).addScaledVector(f, -Math.cos(o.phi) * o.R * sc).addScaledVector(r, Math.sin(o.phi) * o.R * sc);
+    this.camPos.y = this.suitAt.y + o.H * sc;
+    const g = Math.max(this.world.groundAt(this.camPos.x, this.camPos.z), 0) + 0.45;
+    if (this.camPos.y < g) this.camPos.y = g;
+    tmpB.copy(this.suitAt).addScaledVector(f, o.ahead * sc).setY(this.suitAt.y + o.lookH * sc);
+    this.camLook.lerp(tmpB, Math.min(1, w * 2.2));
   }
 
   /** the flight's chase camera spot behind the closed suit (the hand-over point) */
@@ -307,26 +498,22 @@ export class WalkIn {
   }
   get suitMid() { return this.suitAt.clone().setY(this.suitAt.y + 1.05 * this.scale); }
 
-  private puff(at: THREE.Vector3, n: number, spread = 1) {
-    const col = new THREE.Color('#eef4f7');
+  private puff(at: THREE.Vector3, n: number, spread = 1, back = 0) {
+    const col = new THREE.Color('#eef4f7'), f = this.fwd();
     for (let i = 0; i < n; i++) {
-      const v = new THREE.Vector3((Math.random() - 0.5) * 2.2 * spread, 0.6 + Math.random() * 1.4, (Math.random() - 0.5) * 2.2 * spread);
-      this.steam.emit(at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2)), v, 0.9 + Math.random() * 0.7, col, (0.5 + Math.random() * 0.5) * this.scale, 2.4, 0.4);
+      const v = new THREE.Vector3((Math.random() - 0.5) * 2.2 * spread, 0.6 + Math.random() * 1.4, (Math.random() - 0.5) * 2.2 * spread).addScaledVector(f, -back * (0.6 + Math.random()));
+      this.steam.emit(at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2)), v, 0.9 + Math.random() * 0.7, col, (0.45 + Math.random() * 0.45) * this.scale, 2.4, 0.4);
     }
   }
-  private steamFromJoints(n: number) {
-    const j = this.suit.joints;
-    for (const name of ['torso', 'upperarm_L', 'upperarm_R', 'thigh_L', 'thigh_R', 'head', 'pelvis']) {
-      if (!j[name]) continue;
-      this.puff(j[name].getWorldPosition(new THREE.Vector3()).addScaledVector(this.fwd(), -0.2 * this.scale), n);
-    }
-  }
+  private steamAt(segs: string[], n: number, back = 1.2) { for (const s of segs) this.puff(this.panelPoint(s), n, 0.45, back); }
+  /** run a sound/steam cue once, when the phase clock passes `at` */
+  private cue(id: string, at: number, fn: () => void) { if (this.t >= at && !this.cues.has(id)) { this.cues.add(id); fn(); } }
 
   skip() {
     if (this.phase === 'done') return;
     this.phase = 'done';
     this.kid.root.visible = false;
-    this.closeAt(2);
+    for (const p of this.panels) this.setPanel(p, 0);
     this.suit.powerVisor();
   }
 
@@ -336,30 +523,16 @@ export class WalkIn {
     const k = this.kid;
     const pulse = 0.55 + 0.45 * Math.sin(this.t * 5);
     this.padMat.opacity = this.phase === 'walk' ? 0.35 + 0.5 * pulse : Math.max(0, this.padMat.opacity - dt * 2);
-    if (this.phase === 'open' && this.t < 0.02) this.padMat.opacity = 0;
     const ep = this.entryPoint();
-    (this.arrow.material as THREE.MeshBasicMaterial).opacity = this.phase === 'walk' ? 0.95 : 0;
     this.arrow.visible = this.phase === 'walk';
     this.arrow.position.set(ep.x, this.suitAt.y + 1.0 + Math.sin(this.t * 3.2) * 0.12, ep.z);
     this.arrow.rotation.y += dt * 2.2;
-    // idle steam from the open suit
-    this.steamT -= dt;
-    if (this.phase === 'walk' && this.steamT <= 0) {
-      this.steamT = 0.5 + Math.random() * 0.6;
-      const j = Object.values(this.suit.joints)[Math.floor(Math.random() * 6)];
-      this.puff(j.getWorldPosition(new THREE.Vector3()), 2, 0.35);
-    }
+    let suitDrop = 0;
 
-    if (this.phase === 'open') {
-      // the plates swing out (the lair start), then he steps in
-      const u = Math.min(1, this.t / 0.7);
-      this.applyOpen(smooth01(u));
-      k.amp = 0; k.setPose(KID_STAND, 10);
-      this.closeCam(tmpA, tmpB);
-      const w = 1 - Math.exp(-dt * 2.6);
-      this.camPos.lerp(tmpA, w); this.camLook.lerp(tmpB, w);
-      if (u >= 1) { this.phase = 'enter'; this.t = 0; sfx.servo(0.6, true); }
-    } else if (this.phase === 'walk') {
+    if (this.phase === 'walk') {
+      // a breath of steam from the waiting suit now and then
+      this.steamT -= dt;
+      if (this.steamT <= 0) { this.steamT = 0.9 + Math.random() * 0.9; this.puff(this.panelPoint(['torso', 'thigh_L', 'thigh_R'][Math.floor(Math.random() * 3)]), 2, 0.3, 0.4); }
       // the stick walks Ronnie around, relative to the camera; BOOST runs
       let mx = s.lx, my = s.ly;
       const mag = Math.min(1, Math.hypot(mx, my));
@@ -377,11 +550,10 @@ export class WalkIn {
         if (this.world.groundAt(nx, nz) > 0.3) { this.kidPos.x = nx; this.kidPos.z = nz; }
         this.idleT = 0;
       } else this.idleT += dt;
-      // keep out of the suit itself except through the pad, and off the sea
+      // keep out of the suit itself, and off the sea
       const toSuit = this.kidPos.clone().sub(this.suitAt).setY(0);
       if (toSuit.length() < 0.9 * this.scale) this.kidPos.copy(this.suitAt).add(toSuit.setLength(0.9 * this.scale)).setY(this.kidPos.y);
-      const gy = this.world.groundAt(this.kidPos.x, this.kidPos.z);
-      this.kidPos.y = Math.max(0, gy);
+      this.kidPos.y = Math.max(0, this.world.groundAt(this.kidPos.x, this.kidPos.z));
       // gait
       const v = speed;
       const ampT = smooth01(v / 0.6) * (0.5 + 0.5 * Math.min(1, v / KID_WALK));
@@ -402,67 +574,116 @@ export class WalkIn {
       this.walkCamWant(tmpA, tmpB);
       this.camPos.lerp(tmpA, 1 - Math.exp(-dt * 5));
       this.camLook.lerp(tmpB, 1 - Math.exp(-dt * 7));
-      // stepping onto the pad starts the suit-up
-      if (this.kidPos.clone().setY(0).distanceTo(ep.clone().setY(0)) < 0.55 * Math.max(1, this.scale)) {
-        this.phase = 'enter'; this.t = 0;
-        this.enterFrom.copy(this.kidPos); this.enterYaw = this.kidYaw;
-        sfx.servo(0.6, true);
-        this.hint = 'Suiting up!';
-      }
-      // a nudge if he's been standing still for a while
-      if (this.phase === 'walk') this.hint = this.idleT > 6 ? 'Walk to the glowing ring behind your suit!' : 'Walk to your suit!';
+      // stepping onto the ring opens the suit
+      if (this.kidPos.clone().setY(0).distanceTo(ep.clone().setY(0)) < 0.6 * Math.max(1, this.scale)) this.startOpen();
+      else this.hint = this.idleT > 6 ? 'Walk to the glowing ring behind your suit!' : 'Walk to your suit!';
+    } else if (this.phase === 'open') {
+      // hiss, the locks pop, then the back shells lift, the doors swing and the heels drop (Ronnie looks up at it)
+      const t = this.t;
+      this.openAt(t);
+      this.cue('vent', 0.02, () => { this.steamAt(['torso', 'pelvis'], 5, 1.4); sfx.clamp(); });
+      this.cue('pack', 0.3, () => { sfx.servo(0.8, true); this.steamAt(['torso'], 6, 1.6); });
+      this.cue('doors', 0.6, () => { sfx.servo(0.7, true); sfx.hiss(0.5); this.steamAt(['torso', 'upperarm_L', 'upperarm_R'], 3, 1.2); });
+      this.cue('legs', 1.05, () => { sfx.servo(0.7, true); this.steamAt(['thigh_L', 'thigh_R', 'shin_L', 'shin_R'], 3, 1.0); });
+      this.cue('settle', 1.15, () => { sfx.clunk(0.8); this.shake = Math.max(this.shake, 0.08); });
+      this.cue('heels', 1.95, () => { sfx.clunk(1.15); });
+      // Ronnie stops on the ring and looks up while it opens; he slowly turns to face the suit's back
+      k.amp += (0 - k.amp) * (1 - Math.exp(-dt * 8));
+      k.setPose(t > 0.35 ? KID_LOOKUP : k.gaitPose(), 6);
+      let d = this.yaw - this.kidYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+      if (this.kidPos.clone().sub(this.suitAt).dot(this.fwd()) < -0.35) this.kidYaw += d * (1 - Math.exp(-dt * 3));
+      this.orbit(dt, { phi: 0.72, R: 3.9, H: 1.6, lookH: 1.15, ahead: -0.7 }, 1.8);
+      if (t >= OPEN_T) this.startEnter();
     } else if (this.phase === 'enter') {
-      // he lines up with the suit's back and steps up into it
-      const u = Math.min(1, this.t / 1.1);
-      const e = smooth01(u);
-      const target = ep.clone().lerp(this.suitAt, 0.85);
-      this.kidPos.lerpVectors(this.enterFrom, target, e);
-      this.kidPos.y = this.suitAt.y + Math.sin(Math.min(1, u * 1.4) * Math.PI) * 0.08;
-      let d = this.yaw - this.enterYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
-      this.kidYaw = this.enterYaw + d * smooth01(u * 1.6);
-      k.amp = 0.6 * (1 - e * 0.6); k.run = 0; k.ph += dt * 1.6;
-      k.setPose(u < 0.75 ? k.gaitPose() : SUIT_READY_KID, 12);
-      if (Math.floor((k.ph - dt * 1.6) * 2) !== Math.floor(k.ph * 2) && u < 0.8) sfx.step(0.4);
-      // camera slides round to a three-quarter view from behind and to the side
-      this.closeCam(tmpA, tmpB);
-      const w = 1 - Math.exp(-dt * 2.6);
-      this.camPos.lerp(tmpA, w); this.camLook.lerp(tmpB, w);
-      if (u >= 1) { this.phase = 'close'; this.t = 0; sfx.servo(0.9, false); sfx.hiss(0.5); }
+      // he walks up behind the open suit, steps up into the boots one foot at a time, then pushes his arms into the sleeves
+      const t = this.t, W = this.walkDur;
+      this.openAt(OPEN_T + t);
+      if (t < W) {
+        // walk the path at an even pace, turning along it
+        let dist = this.pathLen * smooth01(Math.min(1, t / W) * 0.94 + 0.06 * Math.min(1, t / W));
+        let i = 1;
+        while (i < this.path.length - 1 && dist > this.path[i].distanceTo(this.path[i - 1])) { dist -= this.path[i].distanceTo(this.path[i - 1]); i++; }
+        const a = this.path[i - 1], b = this.path[i];
+        const seg = b.distanceTo(a) || 1;
+        this.kidPos.lerpVectors(a, b, Math.min(1, dist / seg));
+        const heading = Math.atan2(b.x - a.x, b.z - a.z);
+        const endK = smooth01((t / W - 0.65) / 0.35);
+        let d = heading - this.kidYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+        this.kidYaw += d * (1 - Math.exp(-dt * 8)) * (1 - endK);
+        let d2 = this.yaw - this.kidYaw; d2 = Math.atan2(Math.sin(d2), Math.cos(d2));
+        this.kidYaw += d2 * endK * (1 - Math.exp(-dt * 10));
+        k.amp += (0.75 - k.amp) * (1 - Math.exp(-dt * 6)); k.run = 0;
+        const prev = k.ph;
+        k.ph += dt * (1.3 / (GAIT_STRIDE.walk * KID_LEG * 0.75));
+        if (Math.floor(prev * 2) !== Math.floor(k.ph * 2)) sfx.step(0.4);
+        k.setPose(k.gaitPose(), 14);
+        this.kidPos.y = this.suitAt.y;
+      } else {
+        // the climb: right foot up into the boot, then the left, rising onto the foot plates
+        const u = t - W;
+        let d = this.yaw - this.kidYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+        this.kidYaw += d * (1 - Math.exp(-dt * 10));
+        k.amp = 0;
+        const hp = this.heelPoint(), inside = this.suitAt.clone().addScaledVector(this.fwd(), -0.04 * this.scale);
+        const s1 = smooth01(u / 0.55), s2 = smooth01((u - 0.55) / 0.55);
+        this.kidPos.lerpVectors(hp, inside, 0.55 * s1 + 0.45 * s2);
+        this.lift = KID_LIFT * this.scale * (0.5 * smooth01((u - 0.2) / 0.35) + 0.5 * smooth01((u - 0.75) / 0.35));
+        this.kidPos.y = this.suitAt.y + this.lift;
+        k.setPose(u < 0.45 ? KID_STEP_R : u < 1.0 ? KID_STEP_L : KID_SLEEVES, u < 1.0 ? 11 : 7);
+        this.cue('stepR', W + 0.42, () => { sfx.step(0.9); sfx.clunk(1.3); });
+        this.cue('stepL', W + 0.97, () => { sfx.step(0.9); sfx.clunk(1.25); });
+        this.cue('sleeves', W + 1.15, () => { sfx.servo(0.4, false); });
+        if (u >= 1.75) { this.phase = 'close'; this.t = 0; this.cues.clear(); this.hint = 'Suiting up!'; }
+      }
+      this.orbit(dt, { phi: 0.48, R: 2.7, H: 1.55, lookH: 1.2 }, 1.6);
     } else if (this.phase === 'close') {
-      const u = this.t / 1.25;
-      this.closeAt(u);
-      this.closeCam(tmpA, tmpB);
-      const w = 1 - Math.exp(-dt * 3);
-      this.camPos.lerp(tmpA, w); this.camLook.lerp(tmpB, w);
-      if (u > 0.5) k.root.visible = false;
-      // clank as each group of plates clamps home: legs, arms and body, then the helmet
-      const hits = [0.5, 0.72, 0.95];
-      while (this.clanked < hits.length && u >= hits[this.clanked]) {
-        const i = this.clanked++;
-        sfx.clamp(); sfx.clunk(0.7 + i * 0.12);
-        this.shake = Math.max(this.shake, 0.18 + i * 0.08);
-        this.steamFromJoints(i === 2 ? 5 : 3);
-      }
-      if (u >= 1.05 && !this.visorDone) {
-        this.visorDone = true;
-        this.suit.powerVisor(); sfx.powerHum(1.0); sfx.hiss(0.7);
-        this.puff(this.suit.joints.head.getWorldPosition(new THREE.Vector3()), 10, 0.7);
-      }
-      if (u >= 1.3) { this.phase = 'ready'; this.t = 0; this.suit.setPose(SUIT_FLEX, 10); sfx.servo(0.5, true); }
+      // the plates close behind him one by one, from the boots up to the helmet; then the visor lights
+      const t = this.t;
+      this.closeAt(t);
+      k.setPose(KID_SLEEVES, 7);
+      const hit = (id: string, seg: string, segs: string[], pitch: number, shake: number, puff = 3) => {
+        const [, b] = CLOSE_AT[seg];
+        this.cue(id, b, () => { sfx.clamp(); sfx.clunk(pitch); this.shake = Math.max(this.shake, shake); this.steamAt(segs, puff, 1.2); });
+      };
+      this.cue('start', 0.0, () => { sfx.servo(1.2, false); });
+      hit('heels', 'foot', ['foot_L', 'foot_R'], 1.2, 0.06, 2);
+      hit('legs', 'thigh', ['thigh_L', 'thigh_R', 'shin_L', 'shin_R'], 1.0, 0.1);
+      hit('arms', 'upperarm', ['upperarm_L', 'upperarm_R', 'forearm_L', 'forearm_R'], 0.95, 0.1);
+      this.cue('body0', 0.85, () => { sfx.servo(0.5, false); sfx.hiss(0.4); });
+      hit('body', 'torso', ['torso', 'pelvis'], 0.85, 0.16, 4);
+      this.cue('pack0', 1.3, () => { sfx.servo(0.6, false); });
+      hit('pack', 'pack', ['torso', 'torso', 'upperarm_L', 'upperarm_R'], 0.7, 0.26, 5);
+      hit('helmet', 'head', ['head'], 1.1, 0.12, 4);
+      if (t >= CLOSE_AT.pack[1] - 0.04) k.root.visible = false;
+      this.cue('visor', 2.35, () => {
+        this.suit.powerVisor(); sfx.powerHum(1.1); sfx.hiss(0.7);
+        this.puff(this.suit.joints.head.getWorldPosition(new THREE.Vector3()), 8, 0.6, 0.6);
+      });
+      // the camera circles round to the suit's side for the visor
+      const u = smooth01((t - 0.2) / 2.3);
+      this.orbit(dt, { phi: 0.48 + 1.25 * u, R: 2.7 + 0.2 * u, H: 1.55 + 0.1 * u, lookH: 1.2 + 0.32 * u }, 2.0);
+      if (t >= CLOSE_T) { this.phase = 'ready'; this.t = 0; this.cues.clear(); this.suit.setPose(SUIT_FLEX, 10); sfx.servo(0.5, true); this.hint = 'Ready for take-off!'; }
     } else if (this.phase === 'ready') {
-      // a quick flex of the fists, then into the flight's chase camera
-      if (this.t > 0.7) this.suit.setPose(POSES.stand, 8);
-      this.chaseCam(tmpA, tmpB);
-      const w = 1 - Math.exp(-dt * 2.4);
-      this.camPos.lerp(tmpA, w); this.camLook.lerp(tmpB, w);
-      if (this.t > 1.5) this.phase = 'done';
+      // a flex of the fists, then knees bend and the boot jets flicker: ready for take-off. The camera swings in behind.
+      const t = this.t;
+      if (t > 0.55) this.suit.setPose(t < 1.7 ? SUIT_LAUNCH : POSES.stand, t < 1.7 ? 7 : 9);
+      suitDrop = READY_DROP * this.scale * (smooth01((t - 0.55) / 0.45) - smooth01((t - 1.7) / 0.4));
+      this.cue('crouch', 0.6, () => { sfx.servo(0.5, false); });
+      this.cue('jets', 0.95, () => { sfx.hiss(0.6); this.puff(this.suitAt.clone().setY(this.suitAt.y + 0.1), 10, 1.2); });
+      const flick = t > 0.95 && t < 1.95 ? 0.18 + 0.1 * Math.sin(t * 40) : 0;
+      this.suit.setFlames(flick, false, this.t, dt);
+      // swing round behind it first (close in, clear of the plants), then pull back along the trail to the flight camera
+      const uP = smooth01(t / 1.1), uR = smooth01((t - 0.75) / (READY_T - 0.75));
+      this.orbit(dt, { phi: 1.73 * (1 - uP), R: 2.9 + 3.9 * uR, H: 1.65 + 2.4 * uR, lookH: 1.52 - 0.47 * uR, ahead: 4 * uR }, 3 + 4 * uR);
+      if (t > READY_T) this.phase = 'done';
     }
 
     k.root.position.copy(this.kidPos);
     k.root.position.y += this.phase === 'walk' ? k.bob() : 0;
     k.root.rotation.y = this.kidYaw;
     k.update(dt);
-    this.suit.setFlames(0, false, this.t, dt);
+    if (this.phase !== 'ready') this.suit.setFlames(0, false, this.t, dt);
+    this.suit.root.position.copy(this.suitAt).setY(this.suitAt.y - suitDrop);
     this.suit.update(dt);
     this.steam.update(dt);
     // camera
@@ -474,13 +695,6 @@ export class WalkIn {
     this.cam.updateProjectionMatrix();
   }
 
-  private closeCam(pos: THREE.Vector3, look: THREE.Vector3) {
-    const f = this.fwd(), r = new THREE.Vector3(-f.z, 0, f.x);
-    const sc = this.scale;
-    pos.copy(this.suitAt).addScaledVector(f, -3.4 * sc).addScaledVector(r, 2.3 * sc).setY(this.suitAt.y + 2.0 * sc);
-    look.copy(this.suitAt).setY(this.suitAt.y + 1.25 * sc);
-  }
-
   get camPosition() { return this.camPos; }
   get camTarget() { return this.camLook; }
   get kidPosition() { return this.kidPos; }
@@ -489,9 +703,12 @@ export class WalkIn {
     this.kid.root.removeFromParent();
     this.steam.points.removeFromParent();
     this.pad.removeFromParent(); this.arrow.removeFromParent();
-    // make sure every plate is home
-    for (const p of this.plates) { p.o.position.copy(p.base); p.o.rotation.copy(p.baseR); }
+    // put the whole shells back
+    for (const o of this.made) o.removeFromParent();
+    for (const m of this.hidden) m.visible = true;
+    this.made = []; this.hidden = []; this.panels = [];
+    this.lining?.dispose();
+    this.suit.root.position.copy(this.suitAt);
   }
 }
-const SUIT_READY_KID: Pose = { ...KID_STAND, upperarm_L: { z: 0.3 }, upperarm_R: { z: -0.3 } };
 const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
