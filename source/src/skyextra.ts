@@ -34,7 +34,7 @@ export const LANDMARKS: Landmark[] = [
   { id: 'harbour', name: 'Harbour City', emoji: '🏙️', blurb: 'Weave between the towers' },
   { id: 'lighthouse', name: 'Lighthouse Point', emoji: '🗼', blurb: 'Circle the lighthouse' },
   { id: 'ember', name: 'Mount Ember', emoji: '🌋', blurb: 'Fly over the steaming summit' },
-  { id: 'spire', name: 'Spire Rock', emoji: '🪨', blurb: 'Find the tall rock out at sea' },
+  { id: 'spire', name: 'Spire Rock', emoji: '🪨', blurb: 'Find the tall rock at the edge of the city' },
   { id: 'arch', name: 'The Great Arch', emoji: '🌉', blurb: 'Fly through the rock arch' },
   { id: 'canyon', name: 'Red Canyon', emoji: '🏜️', blurb: 'Fly down inside the canyon' },
   { id: 'plaza', name: 'City Plaza', emoji: '⛲', blurb: 'Land by the fountain in the city' },
@@ -43,6 +43,11 @@ export const LANDMARKS: Landmark[] = [
   { id: 'space', name: 'Edge of Space', emoji: '🌌', blurb: 'Fly as high as you can' },
   { id: 'storm', name: 'Storm Chaser', emoji: '⛈️', blurb: 'Get close to a storm' },
   { id: 'rainbow', name: 'Over the Rainbow', emoji: '🌈', blurb: 'Fly through the rainbow' },
+  { id: 'needle', name: 'Sky Needle', emoji: '🗼', blurb: 'Land on the deck at the very top' },
+  { id: 'stadium', name: 'Rocket Stadium', emoji: '🏟️', blurb: 'Land in the middle of the pitch' },
+  { id: 'wheel', name: 'Big Wheel', emoji: '🎡', blurb: 'Fly right past the turning wheel' },
+  { id: 'dome', name: 'Garden Dome', emoji: '🌴', blurb: 'Land on top of the glass dome' },
+  { id: 'rocket', name: 'Rocket Monument', emoji: '🚀', blurb: 'Fly up the giant rocket' },
 ];
 
 interface Storm { g: THREE.Group; lumps: THREE.Mesh[]; bb: THREE.InstancedMesh; ang: number; r: number; cloudMat: THREE.MeshLambertMaterial; curtain: THREE.ShaderMaterial; next: number; bolt: THREE.Mesh | null; boltT: number }
@@ -377,12 +382,21 @@ export class SkyExtras {
   }
 
   /** the landmark the suit is at right now (for postcards), or null */
-  landmarkAt(p: THREE.Vector3, landed: boolean, onRoof: boolean, extra: { city: THREE.Vector3; plaza?: THREE.Vector3; lighthouse: THREE.Vector3; peak: THREE.Vector3; inCanyon: boolean }): string | null {
+  landmarkAt(p: THREE.Vector3, landed: boolean, onRoof: boolean, extra: { city: THREE.Vector3; plaza?: THREE.Vector3; lighthouse: THREE.Vector3; peak: THREE.Vector3; inCanyon: boolean; spots?: { id: string; x: number; z: number; scale: number }[] }): string | null {
     if (p.y > 820) return 'space';
     const d = this.densAt(p.x, p.z);
     if (p.y > DECK_Y + 30 && p.y < 700) return 'clouds';
     void d;
     if (landed && extra.plaza && Math.hypot(p.x - extra.plaza.x, p.z - extra.plaza.z) < 26) return 'plaza';
+    // the city's landmarks (Version 22), then the city itself
+    for (const L of extra.spots || []) {
+      const dx = p.x - L.x, dz = p.z - L.z, dh = Math.hypot(dx, dz), y = p.y - 7;
+      if (L.id === 'needle' && landed && dh < 16 && y > 118) return 'needle';
+      if (L.id === 'stadium' && landed && Math.abs(dx) < 30 * L.scale && Math.abs(dz) < 21 * L.scale) return 'stadium';
+      if (L.id === 'wheel' && dh < 34 && y > 4 && y < 64) return 'wheel';
+      if (L.id === 'dome' && landed && dh < 14 && y > 20) return 'dome';
+      if (L.id === 'rocket' && dh < 14 && y > 30 && y < 60) return 'rocket';
+    }
     if (Math.hypot(p.x - extra.city.x, p.z - extra.city.z) < 150 && p.y < 120) return 'harbour';
     if (p.distanceTo(extra.lighthouse) < 70) return 'lighthouse';
     if (Math.hypot(p.x - extra.peak.x, p.z - extra.peak.z) < 90 && p.y > extra.peak.y - 20) return 'ember';

@@ -55,14 +55,14 @@ export class Life {
       group.add(o);
       this.boats.push({ vel: new THREE.Vector3(), o, c: new THREE.Vector2(cx, cz), rx, rz, speed, ang, size, wakeT: Math.random(), bob: Math.random() * 6 });
     };
-    route('boat_ferry', 20, -10, 225, 215, 7, 30, 5.2);
+    route('boat_ferry', 20, -10, 225, 160, 7, 30, 5.2);
     route('boat_sail', -150, 450, 85, 60, 5, 9);
     route('boat_sail', 110, 330, 55, 40, 4, 9, 2);
     route('boat_speed', 470, 230, 70, 45, 19, 7);
     route('cargo_ship', -120, 600, 380, 90, 6, 96, 1);
     route('boat_sail', 650, -690, 60, 45, 5, 9, 4);
     route('boat_speed', -300, -40, 70, 90, 16, 7, 3);
-    route('boat_fish', 640, -260, 60, 80, 4, 11);
+    route('boat_fish', -640, -70, 45, 50, 4, 11);
 
     // ---- traffic on the bridge
     this.bridgeMid = bridge.bA.clone().add(bridge.bB).multiplyScalar(0.5);
