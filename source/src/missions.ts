@@ -453,7 +453,8 @@ export class Mission {
     // start the clock as soon as the player leaves the hangar
     if (!this.started && p.pos.distanceTo(this.world.hangarDoor) > 15) this.started = true;
     // guide arrow
-    if (target) {
+    // (hidden while aiming over the shoulder: it would sit right in front of the crosshair)
+    if (target && p.aimK < 0.5) {
       this.arrow.visible = true;
       const fwd = p.forward();
       const at = p.pos.clone().addScaledVector(fwd, 3.5 * p.scale).add(new THREE.Vector3(0, 1.8 * p.scale, 0));

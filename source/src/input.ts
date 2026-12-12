@@ -13,6 +13,8 @@ export interface Sticks {
   boost: boolean;
   fire: boolean;
   shield: boolean;
+  /** aim over the shoulder: pad LT, right mouse button, V, touch AIM */
+  aim: boolean;
 }
 
 const DEAD = 0.18;
@@ -23,14 +25,15 @@ function dz(v: number) {
 
 class Input {
   keys = new Set<string>();
-  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false, shield: false };
+  state: Sticks = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: 0, brake: 0, boost: false, fire: false, shield: false, aim: false };
+  private mouseAim = false; private mouseFire = false;
   private queue: Action[] = [];
   private padPrev: Record<string, boolean> = {};
   private padRepeat: Record<string, number> = {};
   padConnected = false;
   lastDevice: 'keys' | 'pad' | 'touch' = 'keys';
   // touch values written by the touch overlay
-  touch = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: false, boost: false, brake: false, fire: false, shield: false, active: false };
+  touch = { lx: 0, ly: 0, rx: 0, ry: 0, thrust: false, boost: false, brake: false, fire: false, shield: false, aim: false, active: false };
 
   init() {
     addEventListener('keydown', (e) => {
@@ -52,7 +55,15 @@ class Input {
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     });
     addEventListener('keyup', (e) => { if ((e.key && e.key.startsWith('Gamepad')) || e.key === 'BrowserBack') { e.preventDefault(); return; } this.keys.delete(e.code); });
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('blur', () => { this.keys.clear(); this.mouseAim = this.mouseFire = false; });
+    // mouse: hold the right button to aim, the left button (on the game picture) fires
+    addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      if (e.button === 2) { this.mouseAim = true; this.lastDevice = 'keys'; }
+      if (e.button === 0 && e.target instanceof HTMLCanvasElement) this.mouseFire = true;
+    });
+    addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') return; if (e.button === 2) this.mouseAim = false; if (e.button === 0) this.mouseFire = false; });
+    addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('gamepadconnected', () => { this.padConnected = true; this.lastDevice = 'pad'; document.body.classList.add('has-pad'); });
   }
 
@@ -68,6 +79,8 @@ class Input {
     let boost = k.has('ShiftLeft') || k.has('ShiftRight');
     let fire = k.has('KeyF');
     let shield = k.has('KeyG');
+    let aim = k.has('KeyV') || this.mouseAim;
+    if (this.mouseFire) fire = true;
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
@@ -88,6 +101,8 @@ class Input {
       brake = Math.max(brake, lt);
       if (b(0) > 0.5) boost = true; // A = boost
       if (b(2) > 0.5) fire = true; // X = fire (LB = homing missiles, RB = big laser, as actions)
+      // LT = aim (and stop): in the air the suit hovers while aiming; RT fires while aiming, like a shooter
+      if (lt > 0.3) { aim = true; if (rt > 0.3) fire = true; }
       if (b(3) > 0.5) shield = true; // hold Y = SHIELD in flight (Y is still 'cam' in the menus; R3 is the flight camera)
       // menu edges with repeat
       const edge = (name: string, on: boolean, act: Action, repeat = false) => {
@@ -123,9 +138,10 @@ class Input {
       if (t.brake) brake = 1;
       if (t.fire) fire = true;
       if (t.shield) shield = true;
+      if (t.aim) aim = true;
     }
     const c = (v: number) => Math.max(-1, Math.min(1, v));
-    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire, shield };
+    this.state = { lx: c(lx), ly: c(ly), rx: c(rx), ry: c(ry), thrust, brake, boost, fire, shield, aim };
   }
 
   pressed(): Action[] { const q = this.queue; this.queue = []; return q; }
