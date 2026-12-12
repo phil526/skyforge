@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { riverInfo, RIVER_W } from './river';
+import { VALLEY, VALLEY_RIVER, SPIRES } from './valley';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { terrainHeight, CANYON_C } from './world';
 import { inCityArea } from './city';
@@ -300,6 +301,21 @@ export class Jungle {
       const s = 0.8 + R() * 0.55;
       mats[k].push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.4, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.283), new THREE.Vector3(s, s * (0.85 + R() * 0.35), s)));
     }
+    // the Jungle Valley mainland: thick forest on the valley floor and up the ridges
+    {
+      const VR = mulberry(77), NV = quality === 'high' ? 2400 : 950;
+      let placed = 0;
+      for (let i = 0; i < NV * 10 && placed < NV; i++) {
+        const x = VALLEY.x0 + VR() * (VALLEY.x1 - VALLEY.x0), z = VALLEY.z0 + VR() * (VALLEY.z1 - VALLEY.z0);
+        const h = this.green(x, z, 3.5, 7);
+        if (h < 0) continue;
+        if (VR() > 0.3 + noise2(x * 0.01, z * 0.01) * 0.9) continue;
+        const k = h < 6 ? 3 + (VR() < 0.5 ? 1 : 0) : (VR() < 0.08 ? 3 : Math.floor(VR() * 3));
+        const s = 0.85 + VR() * 0.6;
+        mats[k].push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.4, z), new THREE.Quaternion().setFromAxisAngle(yAx, VR() * 6.283), new THREE.Vector3(s, s * (0.85 + VR() * 0.35), s)));
+        placed++;
+      }
+    }
     // old stone ruins at each sentry nest
     if (ruinsGeo) {
       const rmat = rockMaterial();
@@ -343,6 +359,15 @@ export class Jungle {
         const s = 0.7 + R() * 0.8;
         bm[R() < 0.5 ? 0 : 1].push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.3, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.283), new THREE.Vector3(s, s * (0.8 + R() * 0.5), s)));
       }
+      const VR = mulberry(78), NVB = quality === 'high' ? 2600 : 1000;
+      for (let i = 0, n = 0; i < NVB * 8 && n < NVB; i++) {
+        const x = VALLEY.x0 + VR() * (VALLEY.x1 - VALLEY.x0), z = VALLEY.z0 + VR() * (VALLEY.z1 - VALLEY.z0);
+        const h = this.green(x, z, 2.5, 4.5);
+        if (h < 0 || VR() > 0.35 + noise2(x * 0.012, z * 0.012) * 0.8) continue;
+        const s = 0.7 + VR() * 0.8;
+        bm[VR() < 0.5 ? 0 : 1].push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.3, z), new THREE.Quaternion().setFromAxisAngle(yAx, VR() * 6.283), new THREE.Vector3(s, s * (0.8 + VR() * 0.5), s)));
+        n++;
+      }
       for (let k = 0; k < 2; k++) {
         const b = newB(); clump(b, new THREE.Vector3(0, k ? 3.2 : 2.0, 0), k ? 6 : 4.2, R, 0.95);
         this.addChunked(toGeo(b), treeLeaf, bm[k], this.far * 0.6);
@@ -359,7 +384,14 @@ export class Jungle {
   /** ground height where plants may grow, or -1 */
   green(x: number, z: number, bareSlope = 0.9, pathR = 2.0) {
     const h = terrainHeight(x, z);
-    if (h < 1.6 || h > 78) return -1;
+    const valley = z > VALLEY.z0;
+    if (h < 1.6 || h > (valley ? 290 : 78)) return -1;
+    if (valley) {
+      if (VALLEY_RIVER.info(x, z).d < VALLEY_RIVER.w + 2 + pathR * 0.6) return -1;
+      for (const sp of SPIRES) if (Math.abs(x - sp.x) < sp.r * 1.5 + 2 && Math.abs(z - sp.z) < sp.r * 1.5 + 2) return -1;
+      const d = Math.abs(terrainHeight(x + 1, z) - h) + Math.abs(terrainHeight(x, z + 1) - h);
+      return d > bareSlope ? -1 : h;
+    }
     // keep the jungle trail clear (wider for trees)
     for (let i = 0; i < this.path.length - 1; i++) {
       const a = this.path[i], b = this.path[i + 1], abx = b.x - a.x, abz = b.z - a.z;

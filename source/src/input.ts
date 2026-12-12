@@ -3,7 +3,7 @@
 
 export type Action =
   | 'up' | 'down' | 'left' | 'right'
-  | 'ok' | 'back' | 'start' | 'cam' | 'view' | 'lb' | 'rb' | 'boost' | 'fire' | 'roll';
+  | 'ok' | 'back' | 'start' | 'cam' | 'view' | 'lb' | 'rb' | 'boost' | 'fire' | 'roll' | 'special';
 
 export interface Sticks {
   lx: number; ly: number; // left stick, ly +1 = up
@@ -53,6 +53,7 @@ class Input {
       };
       const a = map[e.code];
       if (a) this.queue.push(a);
+      if (e.code === 'KeyQ') this.queue.push('special'); // Q = SPECIAL in flight (missiles when locked on, else the big laser)
       if (e.code === 'Escape') this.queue.push('start');
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     });
@@ -78,7 +79,7 @@ class Input {
     let rx = (k.has('KeyL') ? 1 : 0) - (k.has('KeyJ') ? 1 : 0);
     let ry = (k.has('KeyI') ? 1 : 0) - (k.has('KeyK') ? 1 : 0);
     let thrust = k.has('Space') ? 1 : 0;
-    let brake = k.has('KeyB') || k.has('ControlLeft') ? 1 : 0;
+    let brake = 0; // (v21: no stop button any more; letting go of fly brakes to a hover)
     let boost = k.has('ShiftLeft') || k.has('ShiftRight');
     let fire = k.has('KeyF');
     let shield = k.has('KeyG');
@@ -92,7 +93,8 @@ class Input {
       const ax = p.axes;
       const b = (i: number) => p.buttons[i] ? p.buttons[i].value || (p.buttons[i].pressed ? 1 : 0) : 0;
       const plx = dz(ax[0] || 0), ply = -dz(ax[1] || 0), prx = dz(ax[2] || 0), pry = -dz(ax[3] || 0);
-      const rt = b(7); // RT = thrust
+      // v21 simple layout: A fly, RT fire, LT aim, LB boost, RB special, B dash/roll, Y shield, R3 camera
+      const rt = b(7);
       const lt = b(6);
       if (Math.abs(plx) + Math.abs(ply) + Math.abs(prx) + Math.abs(pry) + rt + lt + b(0) + b(2) + b(5) > 0.05) {
         this.lastDevice = 'pad';
@@ -100,12 +102,10 @@ class Input {
       }
       lx += plx + (b(15) - b(14)); ly += ply + (b(12) - b(13));
       rx += prx; ry += pry;
-      thrust = Math.max(thrust, rt);
-      brake = Math.max(brake, lt);
-      if (b(0) > 0.5) boost = true; // A = boost
-      if (b(2) > 0.5) fire = true; // X = fire (LB = homing missiles, RB = big laser, as actions)
-      // LT = aim (and stop): in the air the suit hovers while aiming; RT fires while aiming, like a shooter
-      if (lt > 0.3) { aim = true; if (rt > 0.3) fire = true; }
+      if (b(0) > 0.5) thrust = 1; // A = fly (hold), let go to brake and come down
+      if (rt > 0.3 || b(2) > 0.5) fire = true; // RT = fire (X still works too)
+      if (lt > 0.3) aim = true; // LT = aim over the shoulder (the suit hovers while aiming in the air)
+      if (b(4) > 0.5) boost = true; // LB = boost in the air, sprint on the ground
       if (b(3) > 0.5) shield = true; // hold Y = SHIELD in flight (Y is still 'cam' in the menus; R3 is the flight camera)
       // menu edges with repeat
       const edge = (name: string, on: boolean, act: Action, repeat = false) => {
@@ -129,6 +129,7 @@ class Input {
       edge('x', b(2) > 0.5, 'fire');
       edge('lb', b(4) > 0.5, 'lb');
       edge('rb', b(5) > 0.5, 'rb');
+      edge('special', b(5) > 0.5, 'special');
       edge('start', b(9) > 0.5 || b(8) > 0.5, 'start');
       break; // first pad only
     }

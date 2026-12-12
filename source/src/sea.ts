@@ -13,21 +13,21 @@ export class Sea {
   private wi = 0;
   private cell: number;
 
-  constructor(heightAt: (x: number, z: number) => number, half: number, quality: 'low' | 'high') {
-    // depth map: 0 = land / beach, 1 = 20 m deep or more
-    const R = quality === 'high' ? 320 : 224;
-    const data = new Uint8Array(R * R);
-    for (let j = 0; j < R; j++) for (let i = 0; i < R; i++) {
-      const x = -half + (i + 0.5) / R * half * 2, z = -half + (j + 0.5) / R * half * 2;
+  constructor(heightAt: (x: number, z: number) => number, half: number, quality: 'low' | 'high', zMax = half) {
+    // depth map: 0 = land / beach, 1 = 20 m deep or more (covers x -half..half, z -half..zMax)
+    const R = quality === 'high' ? 320 : 224, RZ = Math.round(R * (zMax + half) / (2 * half));
+    const data = new Uint8Array(R * RZ);
+    for (let j = 0; j < RZ; j++) for (let i = 0; i < R; i++) {
+      const x = -half + (i + 0.5) / R * half * 2, z = -half + (j + 0.5) / RZ * (zMax + half);
       const h = heightAt(x, z);
       data[j * R + i] = Math.round(Math.max(0, Math.min(1, -h / 20)) * 255);
     }
-    const depthTex = new THREE.DataTexture(data, R, R, THREE.RedFormat, THREE.UnsignedByteType);
+    const depthTex = new THREE.DataTexture(data, R, RZ, THREE.RedFormat, THREE.UnsignedByteType);
     depthTex.minFilter = depthTex.magFilter = THREE.LinearFilter; depthTex.wrapS = depthTex.wrapT = THREE.ClampToEdgeWrapping;
     depthTex.needsUpdate = true;
     for (let i = 0; i < N_WAKE; i++) this.wakes.push(new THREE.Vector4(0, 0, 1, 0));
     this.u = {
-      time: { value: 0 }, depthTex: { value: depthTex }, halfW: { value: half },
+      time: { value: 0 }, depthTex: { value: depthTex }, halfW: { value: half }, zMax: { value: zMax },
       deep: { value: new THREE.Color() }, shallow: { value: new THREE.Color() }, skyC: { value: new THREE.Color() },
       sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color() },
       fogC: { value: new THREE.Color() }, fogNear: { value: 300 }, fogFar: { value: 1500 },
@@ -64,14 +64,14 @@ export class Sea {
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: `
-        uniform float time; uniform sampler2D depthTex; uniform float halfW; uniform vec3 deep; uniform vec3 shallow; uniform vec3 skyC;
+        uniform float time; uniform sampler2D depthTex; uniform float halfW; uniform float zMax; uniform vec3 deep; uniform vec3 shallow; uniform vec3 skyC;
         uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 fogC; uniform float fogNear; uniform float fogFar; uniform vec4 wakes[${N_WAKE}]; uniform float chop; uniform float real; uniform vec3 skyTop;
         varying vec3 vW; varying vec3 vN; varying float vCrest;
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
         void main(){
-          vec2 uv = (vW.xz + halfW) / (2.0 * halfW);
+          vec2 uv = (vW.xz + halfW) / vec2(2.0 * halfW, zMax + halfW);
           float depth = (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? 1.0 : texture2D(depthTex, uv).r;
           float dist = length(vW - cameraPosition);
           // ripples

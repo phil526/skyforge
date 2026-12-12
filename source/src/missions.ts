@@ -4,8 +4,9 @@ import { Pilot, Target } from './flight';
 import { sfx } from './audio';
 import { prop } from './props';
 import { Sentries } from './sentry';
+import { VALLEY_RIVER, vCentre } from './valley';
 
-export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry';
+export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry' | 'valley';
 
 export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: string; medals?: [number, number, number] }[] = [
   { id: 'race', name: 'Sky Ring Race', blurb: 'Fly through 12 rings around the islands as fast as you can.', icon: '◎', medals: [50, 70, 100] },
@@ -13,6 +14,7 @@ export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: strin
   { id: 'range', name: 'Target Range', blurb: 'Pop 20 balloons and training drones. No weapon? Fly into them!', icon: '◉', medals: [60, 90, 130] },
   { id: 'deliver', name: 'Rooftop Delivery', blurb: 'Grab pizzas and parcels at the plaza and drop them on five rooftops.', icon: '📦', medals: [100, 150, 220] },
   { id: 'sentry', name: 'Sentry Sweep', blurb: 'Red sentry drones guard four islands. Hold SHIELD to block their bolts and bounce them back!', icon: '⛨', medals: [140, 210, 300] },
+  { id: 'valley', name: 'Valley Run', blurb: 'Race up the Jungle Valley: low along the river, round the rock spires and up the big waterfall.', icon: '⛰', medals: [40, 55, 80] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
 
@@ -163,6 +165,7 @@ export class Mission {
     this.arrow.renderOrder = 10; a.renderOrder = 10; tail.renderOrder = 10;
     scene.add(this.arrow);
     if (id === 'race') this.buildRace();
+    if (id === 'valley') this.buildValley();
     if (id === 'rescue') this.buildRescue();
     if (id === 'range' || id === 'free') this.buildTargets();
     if (id === 'deliver') this.buildDeliver();
@@ -195,6 +198,7 @@ export class Mission {
       }
       if (i === 2) v.y = 7.5;
       const ring = makeRing(i === 2 ? 6.5 : R);
+      ring.userData.r = i === 2 ? 6.5 : R;
       ring.position.copy(v);
       this.rings.push(ring);
       this.group.add(ring);
@@ -203,6 +207,35 @@ export class Mission {
       const a = this.rings[i].position, b = this.rings[Math.min(i + 1, this.rings.length - 1)].position, pr = this.rings[Math.max(0, i - 1)].position;
       const dir = b.clone().sub(pr).setY(0).normalize();
       this.rings[i].lookAt(a.clone().add(dir));
+    }
+    this.highlightRings();
+  }
+
+  get isRace() { return this.id === 'race' || this.id === 'valley'; }
+
+  /** Valley Run: out over the sea to the Jungle Valley, low up the river between the spires, then up the big fall */
+  private buildValley() {
+    const R = 9, P = VALLEY_RIVER, pts: THREE.Vector3[] = [new THREE.Vector3(20, 40, 320), new THREE.Vector3(vCentre(640), 30, 640)];
+    const ss = [0.97, 0.9, 0.82, 0.74, 0.66, 0.6, 0.53, 0.45, 0.38, 0.3, 0.22, 0.15];
+    ss.forEach((s, i) => {
+      const c = P.curve.getPointAt(s), t = P.curve.getTangentAt(s);
+      const side = (i % 2 ? 1 : -1) * 16;
+      pts.push(new THREE.Vector3(c.x - t.y * side, P.bed(s) + 16, c.y + t.x * side));
+    });
+    // up beside the big waterfall and over the top of it
+    const top = P.falls.reduce((a, f) => (f.top - f.foot > a.top - a.foot ? f : a), P.falls[0]);
+    const fa = P.curve.getPointAt(Math.min(1, top.s1 + 0.012)), fb = P.curve.getPointAt(Math.max(0, top.s0 - 0.02));
+    pts.push(new THREE.Vector3(fa.x, top.foot + 40, fa.y), new THREE.Vector3(fb.x, top.top + 22, fb.y));
+    pts.forEach((v, i) => {
+      // ground clearance, and keep rings off the rock spires
+      for (let k = -1; k <= 1; k++) for (let j = -1; j <= 1; j++) { const gh = terrainHeight(v.x + k * R, v.z + j * R); if (v.y < gh + R + 3) v.y = gh + R + 3; }
+      for (const b of this.world.boxes) if (v.x > b.min.x - R && v.x < b.max.x + R && v.z > b.min.z - R && v.z < b.max.z + R && v.y < b.max.y + R && v.y > b.min.y - R) v.x += (v.x < (b.min.x + b.max.x) / 2 ? -1 : 1) * (R + (b.max.x - b.min.x) / 2);
+      const ring = makeRing(R); ring.userData.r = R;
+      ring.position.copy(v); this.rings.push(ring); this.group.add(ring); void i;
+    });
+    for (let i = 0; i < this.rings.length; i++) {
+      const a = this.rings[i].position, b = this.rings[Math.min(i + 1, this.rings.length - 1)].position, pr = this.rings[Math.max(0, i - 1)].position;
+      this.rings[i].lookAt(a.clone().add(b.clone().sub(pr).setY(0).normalize()));
     }
     this.highlightRings();
   }
@@ -284,9 +317,9 @@ export class Mission {
     for (const t of this.targets) t.update?.(0, 0);
   }
 
-  get total() { return this.id === 'race' ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
+  get total() { return this.isRace ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
   get count() {
-    if (this.id === 'race') return this.ringIdx;
+    if (this.isRace) return this.ringIdx;
     if (this.id === 'rescue') return this.people.filter((p) => p.state === 'safe').length;
     if (this.id === 'deliver') return this.drops.filter((d) => d.done).length;
     return this.targets.filter((t) => !t.alive).length;
@@ -310,12 +343,12 @@ export class Mission {
     let hint = '';
     for (const t of this.targets) if (t.alive) t.update?.(dt, this.t);
     this.sentries?.update(dt, this.t);
-    if (this.id === 'race') {
+    if (this.isRace) {
       for (const r of this.rings) (r.userData.glow.material as THREE.MeshBasicMaterial).color.setHSL(0.13, 1, 0.75 + Math.sin(this.t * 6) * 0.1);
       const ring = this.rings[this.ringIdx];
       if (ring) {
         target = ring.position;
-        const R = ring.scale.x * (this.ringIdx === 2 ? 6.5 : 8) + 2.5 * p.scale;
+        const R = ring.scale.x * ring.userData.r + 2.5 * p.scale;
         if (p.pos.distanceTo(ring.position) < R) {
           this.ringIdx++;
           this.streak = this.t - this.lastRingT < 9 ? this.streak + 1 : 1; this.lastRingT = this.t;
@@ -329,7 +362,7 @@ export class Mission {
           this.highlightRings();
         }
       }
-      hint = this.ringIdx === 2 ? 'Fly UNDER the bridge!' : 'Follow the yellow arrow';
+      hint = this.id === 'race' && this.ringIdx === 2 ? 'Fly UNDER the bridge!' : this.id === 'valley' && this.ringIdx === this.rings.length - 2 ? 'Climb up the waterfall!' : 'Follow the yellow arrow';
     } else if (this.id === 'rescue') {
       const cap = p.params.carry;
       let nearWait = false;
@@ -464,7 +497,7 @@ export class Mission {
     } else this.arrow.visible = false;
     const title = MISSIONS.find((m) => m.id === this.id)!.name;
     let progress = '';
-    if (this.id === 'race') progress = `RING ${Math.min(this.ringIdx + 1, this.total)}/${this.total}`;
+    if (this.isRace) progress = `RING ${Math.min(this.ringIdx + 1, this.total)}/${this.total}`;
     else if (this.id === 'rescue') progress = `SAVED ${this.count}/${this.total}`;
     else if (this.id === 'range') progress = `TARGETS ${this.count}/${this.total}`;
     else if (this.id === 'deliver') progress = `DELIVERED ${this.count}/${this.total}`;
@@ -479,7 +512,7 @@ export class Mission {
   /** Positions for the minimap. */
   markers(): { p: THREE.Vector3; c: string }[] {
     const out: { p: THREE.Vector3; c: string }[] = [];
-    if (this.id === 'race') this.rings.forEach((r, i) => { if (i >= this.ringIdx) out.push({ p: r.position, c: i === this.ringIdx ? '#ffd23a' : '#b07a2a' }); });
+    if (this.isRace) this.rings.forEach((r, i) => { if (i >= this.ringIdx) out.push({ p: r.position, c: i === this.ringIdx ? '#ffd23a' : '#b07a2a' }); });
     if (this.id === 'rescue') { this.people.forEach((ps) => ps.state === 'wait' && out.push({ p: ps.pos, c: '#ff5a3a' })); out.push({ p: this.world.basePad, c: '#40f2ff' }); }
     if (this.id === 'deliver') { this.drops.forEach((d) => !d.done && out.push({ p: d.pos, c: '#ffd23a' })); out.push({ p: this.depot, c: '#40f2ff' }); }
     if (this.id === 'range' || this.id === 'free') out.push({ p: RANGE_CENTRE, c: '#ff8514' });

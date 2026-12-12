@@ -9,6 +9,7 @@ import { buildCity, inCityArea, CITY_C1, CITY_C2, City } from './city';
 import { cloudBillboards } from './cloudsprite';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { River, riverCarve, riverInfo, RIVER_CENTRE } from './river';
+import { valleyHeight, VALLEY, VALLEY_RIVER, SPIRES, spireGeometry, valleyColour, vCentre } from './valley';
 import { groundMaterial, rockMaterial } from './ground';
 
 // World: sea, islands, a harbour city, a mountain, the Skyforge base.
@@ -90,6 +91,8 @@ function heightOf(x: number, z: number, skipCanyon: boolean): number {
       h = Math.max(h, ih - 14 * (1 - Math.min(1, k * 3)));
     }
   }
+  // the Jungle Valley mainland to the north
+  if (z > VALLEY.z0) { const vh = valleyHeight(x, z); if (vh > h) h = vh; }
   // the Palm Cove river and its gorge
   const rc = riverCarve(x, z);
   return rc < h ? rc : h;
@@ -131,6 +134,10 @@ export interface World {
   setReal(real: boolean): void;
   /** the Palm Cove river (water, waterfall, mist) */
   river: River;
+  /** the Jungle Valley river (three waterfalls, the big one at the head of the valley) */
+  valleyRiver: River;
+  /** the nearest plunge pool of any waterfall (for the roar) */
+  nearestFall(p: THREE.Vector3): THREE.Vector3;
   /** inside Red Canyon, below the rim */
   inCanyon(p: THREE.Vector3): boolean;
 }
@@ -233,6 +240,8 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     const x = pos.getX(i), z = pos.getZ(i);
     let low = false;
     for (let a = -1; a <= 1 && !low; a++) for (let b = -1; b <= 1 && !low; b++) low = riverCore(x + a * CELLW, z + b * CELLW);
+    // the Jungle Valley mainland has its own finer ground: tuck the coarse grid under it
+    if (z > VALLEY.z0 + 4) { pos.setY(i, Math.min(heightOf(x, z, true), -14) - 2); continue; }
     if (!low) { pos.setY(i, heightOf(x, z, true)); continue; }
     let m = 1e9;
     for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) m = Math.min(m, heightOf(x + a * CELLW * 0.5, z + b * CELLW * 0.5, true));
@@ -338,8 +347,79 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   }
   const river = new River(scene, quality, (x, z) => heightOf(x, z, false));
 
+  // --- Jungle Valley mainland (Version 21): its own ground on a grid that follows the valley's winding
+  // middle, fine near the river and coarser out on the ridges and the sea round them
+  const valleyGrp = new THREE.Group(); group.add(valleyGrp);
+  {
+    const DZ = quality === 'low' ? 9 : 6, NC = quality === 'low' ? 110 : 150, A = 930;
+    const F = (u: number) => Math.sign(u) * A * (Math.abs(u) * 0.25 + 0.75 * Math.pow(Math.abs(u), 2.2));
+    const NR = Math.ceil((VALLEY.z1 - VALLEY.z0) / DZ);
+    const vp = new Float32Array((NR + 1) * (NC + 1) * 3);
+    for (let r = 0; r <= NR; r++) {
+      const z = Math.min(VALLEY.z1, VALLEY.z0 + r * DZ), c0 = vCentre(z);
+      for (let c = 0; c <= NC; c++) {
+        const x = c0 + F(c / NC * 2 - 1), o = (r * (NC + 1) + c) * 3;
+        vp[o] = x; vp[o + 1] = Math.max(heightOf(x, z, false), -15); vp[o + 2] = z;
+      }
+    }
+    const vidx: number[] = [];
+    for (let r = 0; r < NR; r++) for (let c = 0; c < NC; c++) {
+      const a = r * (NC + 1) + c, b = a + NC + 1;
+      // skip cells that are all deep under the sea
+      if (vp[a * 3 + 1] < -13 && vp[(a + 1) * 3 + 1] < -13 && vp[b * 3 + 1] < -13 && vp[(b + 1) * 3 + 1] < -13) continue;
+      vidx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+    const vg = new THREE.BufferGeometry();
+    vg.setAttribute('position', new THREE.BufferAttribute(vp, 3));
+    vg.setIndex(vidx);
+    // comic look: flat-shaded toon faces coloured by height and steepness
+    const vn = vg.toNonIndexed(); vn.computeVertexNormals();
+    const q2 = vn.attributes.position as THREE.BufferAttribute, qn = vn.attributes.normal as THREE.BufferAttribute;
+    const pc = new Float32Array(q2.count * 3), cc = new THREE.Color();
+    for (let i = 0; i < q2.count; i += 3) {
+      const cy = (q2.getY(i) + q2.getY(i + 1) + q2.getY(i + 2)) / 3, cx = (q2.getX(i) + q2.getX(i + 1) + q2.getX(i + 2)) / 3, cz = (q2.getZ(i) + q2.getZ(i + 1) + q2.getZ(i + 2)) / 3;
+      valleyColour(cy, 1 - qn.getY(i), fbm(cx * 0.05, cz * 0.05, 2), cc);
+      for (let k = 0; k < 3; k++) { pc[(i + k) * 3] = cc.r; pc[(i + k) * 3 + 1] = cc.g; pc[(i + k) * 3 + 2] = cc.b; }
+    }
+    vn.setAttribute('color', new THREE.BufferAttribute(pc, 3));
+    const vt = new THREE.Mesh(vn, toonMat('#ffffff', { vertexColors: true }));
+    vt.receiveShadow = true; valleyGrp.add(vt); toonOnly.push(vt);
+    // realistic look: the same ground smooth with photo detail
+    vg.computeVertexNormals();
+    const P = vg.attributes.position as THREE.BufferAttribute, Nn = vg.attributes.normal as THREE.BufferAttribute;
+    const rc = new Float32Array(P.count * 3);
+    for (let i = 0; i < P.count; i++) {
+      valleyColour(P.getY(i), 1 - Nn.getY(i), fbm(P.getX(i) * 0.05, P.getZ(i) * 0.05, 2), cc);
+      rc[i * 3] = cc.r; rc[i * 3 + 1] = cc.g; rc[i * 3 + 2] = cc.b;
+    }
+    vg.setAttribute('color', new THREE.BufferAttribute(rc, 3));
+    const vr = new THREE.Mesh(vg, gMat);
+    vr.receiveShadow = true; vr.visible = false; valleyGrp.add(vr); realOnly.push(vr);
+    // tall rock spires on the valley floor (solid: the suit bumps off them)
+    const spPos: number[] = [], spCol: number[] = [], spIdx: number[] = [];
+    for (const sp of SPIRES) {
+      const { geo, boxes: bx } = spireGeometry(sp, (x, z) => heightOf(x, z, false));
+      const base = spPos.length / 3;
+      const gp = geo.attributes.position.array, gc = geo.attributes.color.array, gi = geo.index!.array;
+      for (let i = 0; i < gp.length; i++) { spPos.push(gp[i]); spCol.push(gc[i]); }
+      for (let i = 0; i < gi.length; i++) spIdx.push(gi[i] + base);
+      for (const b of bx) boxes.push(b);
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.Float32BufferAttribute(spPos, 3));
+    sg.setAttribute('color', new THREE.Float32BufferAttribute(spCol, 3));
+    sg.setIndex(spIdx);
+    const sgn = sg.toNonIndexed(); sgn.computeVertexNormals();
+    const st = new THREE.Mesh(sgn, toonMat('#ffffff', { vertexColors: true }));
+    st.castShadow = st.receiveShadow = true; valleyGrp.add(st); toonOnly.push(st);
+    sg.computeVertexNormals();
+    const sr = new THREE.Mesh(sg, gMat);
+    sr.castShadow = sr.receiveShadow = true; sr.visible = false; valleyGrp.add(sr); realOnly.push(sr);
+  }
+  const valleyRiver = new River(scene, quality, (x, z) => heightOf(x, z, false), VALLEY_RIVER);
+
   // --- sea
-  const sea = new Sea(terrainHeight, WORLD_HALF, quality);
+  const sea = new Sea(terrainHeight, WORLD_HALF, quality, VALLEY.z1 + 80);
   group.add(sea.mesh);
 
   const R = rng(7);
@@ -502,6 +582,24 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       const s = 1.2 + R() * (h < 2 ? 4 : 2.5);
       rocks.push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.2, z), new THREE.Quaternion().setFromAxisAngle(yAx, R() * 6.28), new THREE.Vector3(s, s * (0.6 + R() * 0.6), s)));
     }
+    // the Jungle Valley mainland: palms on the beach, round trees on the floor, pines up on the ridges
+    {
+      const VR = rng(91), NV = quality === 'low' ? 260 : 520;
+      for (let i = 0, n = 0; i < NV * 12 && n < NV; i++) {
+        const x = VALLEY.x0 + VR() * (VALLEY.x1 - VALLEY.x0), z = VALLEY.z0 + VR() * (VALLEY.z1 - VALLEY.z0);
+        const h = terrainHeight(x, z);
+        if (h < 1.8 || h > 290) continue;
+        if (VALLEY_RIVER.info(x, z).d < VALLEY_RIVER.w + 4) continue;
+        if (SPIRES.some((sp) => Math.hypot(x - sp.x, z - sp.z) < sp.r * 1.6 + 3)) continue;
+        if (Math.abs(terrainHeight(x + 2, z) - h) + Math.abs(terrainHeight(x, z + 2) - h) > 3.2) continue;
+        const s = 1 + VR() * 0.8;
+        const m = new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.3, z), new THREE.Quaternion().setFromAxisAngle(yAx, VR() * 6.28), new THREE.Vector3(s, s, s));
+        if (h < 8) palms.push(m.multiply(new THREE.Matrix4().makeScale(1.3, 1.3, 1.3)));
+        else if (h < 120) (VR() < 0.8 ? rounds : palms).push(m.multiply(new THREE.Matrix4().makeScale(1.2, 1.2, 1.2)));
+        else pines.push(m.multiply(new THREE.Matrix4().makeScale(1.5, 1.5, 1.5)));
+        n++;
+      }
+    }
     toonOnly.push(...scatter(group, 'palm', palms, true, true), ...scatter(group, 'round_tree', rounds, true, true), ...scatter(group, 'pine', pines, true, true));
     // boulders: toon stone in the comic look, mossy photo granite in the realistic look
     const rk = scatter(group, 'rock', rocks, false);
@@ -599,7 +697,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
   const applySky = () => {
     const p = env.p;
     sea.setSky(p, env.sunDir);
-    river.setSky(new THREE.Color(p.seaSky), new THREE.Color(p.sunCol).multiplyScalar(p.sunSize > 0 ? 1 : 0.3), env.sunDir, p.night || 0);
+    for (const rv of [river, valleyRiver]) rv.setSky(new THREE.Color(p.seaSky), new THREE.Color(p.sunCol).multiplyScalar(p.sunSize > 0 ? 1 : 0.3), env.sunDir, p.night || 0);
     (cloudU.lit.value as THREE.Color).set(p.cloud); (cloudU.shade.value as THREE.Color).set(p.cloudShade);
     (cloudU.sunDir.value as THREE.Vector3).copy(env.sunDir);
     (cloudU.fogC.value as THREE.Color).set(p.fog); cloudU.fogNear.value = p.fogNear; cloudU.fogFar.value = p.fogFar;
@@ -636,7 +734,9 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
     lighthouse: lhP, boat: boatP, peak,
     bridge: { a: bA, b: bB, deckY },
     groundAt: terrainHeight,
-    river,
+    river, valleyRiver,
+    nearestFall(p: THREE.Vector3) { const a = river.nearestFall(p), b = valleyRiver.nearestFall(p); return a.distanceToSquared(p) < b.distanceToSquared(p) ? a : b; },
+
     setSky(id: SkyId, force = false) {
       if (env.id === id && !force) return;
       env.dispose();
@@ -659,6 +759,7 @@ export function buildWorld(scene: THREE.Scene, quality: 'low' | 'high', sky: Sky
       env.update(dt, cam, focus, vel);
       sea.update(dt, cam.position);
       river.update(dt, cam.position);
+      valleyRiver.update(dt, cam.position);
       for (const c of cloudC) { c.p.x += dt * c.speed; if (c.p.x > 900) c.p.x = -900; }
       placeClouds();
       boat.position.y = 0.2 + Math.sin(t * 1.3) * 0.25; boat.rotation.z = Math.sin(t * 0.9) * 0.05;
