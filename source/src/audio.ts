@@ -627,6 +627,33 @@ class Sfx {
     o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.1);
   }
 
+  /** a friendly dog: two quick "wuf"s (Version 23) */
+  woof() {
+    const ctx = this.ctx; if (!ctx) return;
+    const t0 = ctx.currentTime, p = 0.85 + Math.random() * 0.4;
+    for (let i = 0; i < 2; i++) {
+      const t = t0 + i * 0.2;
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(330 * p, t); o.frequency.exponentialRampToValueAtTime(150 * p, t + 0.13);
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 650 * p; f.Q.value = 1.4;
+      const g = ctx.createGain(); this.env(g, t, 0.008, 0.28, 0.12);
+      o.connect(f).connect(g).connect(this.master); o.start(t); o.stop(t + 0.22);
+      const n = this.noiseSrc(); const nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 1100 * p;
+      const ng = ctx.createGain(); this.env(ng, t, 0.004, 0.1, 0.07);
+      n.connect(nf).connect(ng).connect(this.master); n.start(t, Math.random()); n.stop(t + 0.12);
+    }
+  }
+
+  /** a phone camera shutter */
+  shutter() {
+    const ctx = this.ctx; if (!ctx) return;
+    const t = ctx.currentTime;
+    for (const [dt, fq] of [[0, 5200], [0.06, 3600]]) {
+      const n = this.noiseSrc(); const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = fq; f.Q.value = 2;
+      const g = ctx.createGain(); this.env(g, t + dt, 0.001, 0.07, 0.03);
+      n.connect(f).connect(g).connect(this.master); n.start(t + dt, Math.random()); n.stop(t + dt + 0.06);
+    }
+  }
+
   chime(notes = [880, 1320], gap = 0.08, vol = 0.18) {
     const ctx = this.ctx; if (!ctx) return;
     const t = ctx.currentTime;
