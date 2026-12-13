@@ -5,10 +5,13 @@ import { sfx } from './audio';
 import { prop, tintedProp, propParts } from './props';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Sentries } from './sentry';
+import { Kaiju, KaijuId } from './kaiju';
 import { holoGridMaterial, holoSkin } from './holo';
 import { VALLEY_RIVER, vCentre } from './valley';
 
-export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry' | 'valley' | 'train';
+export type MissionId = 'free' | 'race' | 'rescue' | 'range' | 'deliver' | 'sentry' | 'valley' | 'train' | 'kaiju_sea' | 'kaiju_jungle' | 'kaiju_city';
+/** Version 33: which giant robot kaiju each kaiju mission is */
+export const KAIJU_OF: Partial<Record<MissionId, KaijuId>> = { kaiju_sea: 'tidejaw', kaiju_jungle: 'mossback', kaiju_city: 'bolthorn' };
 
 export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: string; medals?: [number, number, number] }[] = [
   { id: 'race', name: 'Sky Ring Race', blurb: 'Fly through 12 rings around the islands as fast as you can.', icon: '◎', medals: [50, 70, 100] },
@@ -17,6 +20,9 @@ export const MISSIONS: { id: MissionId; name: string; blurb: string; icon: strin
   { id: 'deliver', name: 'Rooftop Delivery', blurb: 'Grab pizzas and parcels at the plaza and drop them on five rooftops.', icon: '📦', medals: [100, 150, 220] },
   { id: 'sentry', name: 'Sentry Sweep', blurb: 'Red sentry drones guard four islands. Press SHIELD to block their bolts and bounce them back!', icon: '⛨', medals: [140, 210, 300] },
   { id: 'valley', name: 'Valley Run', blurb: 'Race up the Jungle Valley: low along the river, round the rock spires and up the big waterfall.', icon: '⛰', medals: [40, 55, 80] },
+  { id: 'kaiju_sea', name: 'Kaiju: Tidejaw', blurb: 'A giant robot crab rises out of the sea! Shoot its 4 glowing orange cores. SHIELD bounces its orbs back.', icon: '🦀', medals: [180, 260, 380] },
+  { id: 'kaiju_jungle', name: 'Kaiju: Mossback', blurb: 'A huge mossy robot dinosaur wakes up on the jungle island. Fly high over its stomp shockwaves!', icon: '🦖', medals: [180, 260, 380] },
+  { id: 'kaiju_city', name: 'Kaiju: Bolthorn', blurb: 'A giant robot beetle bursts out of Rocket Stadium! Dodge its lightning and knock out its cores.', icon: '🪲', medals: [200, 290, 420] },
   { id: 'free', name: 'Free Flight', blurb: 'Explore the islands. Boost for a sonic boom!', icon: '✈' },
 ];
 
@@ -149,6 +155,7 @@ export class Mission {
   private carried: typeof this.people = [];
   targets: Target[] = [];
   sentries: Sentries | null = null;
+  kaiju: Kaiju | null = null;
   private drops: { pos: THREE.Vector3; pad: THREE.Group; done: boolean; pizza: boolean }[] = [];
   private bag: THREE.Group[] = [];
   private depot = new THREE.Vector3();
@@ -181,8 +188,16 @@ export class Mission {
     if (id === 'deliver') this.buildDeliver();
     if (id === 'sentry') { this.sentries = new Sentries(scene, world, pilot); this.targets.push(...this.sentries.targets); }
     if (id === 'train') this.buildArena();
+    const kid = KAIJU_OF[id];
+    if (kid) {
+      const k = (this.kaiju = new Kaiju(kid, scene, world, pilot));
+      this.targets.push(...k.targets);
+      k.say = (m, secs) => this.say(m, secs ?? 2.5);
+      k.onHeart = (t) => this.targets.push(t);
+    }
     pilot.targets = this.targets;
     pilot.onPop = (t) => {
+      if (t.kaiju) { this.kaiju?.coreDown(t); return; }
       if (t.sentry) { sfx.ring(); const left = this.total - this.count; if (left > 0 && left % 3 === 0) this.say(`Nest cleared! ${left} sentries to go`, 2.5); return; }
       if (this.id !== 'range') return;
       sfx.ring();
@@ -409,8 +424,9 @@ export class Mission {
     for (const t of this.targets) t.update?.(0, 0);
   }
 
-  get total() { return this.id === 'train' ? this.trainTotal : this.isRace ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
+  get total() { if (this.kaiju) return 4; return this.id === 'train' ? this.trainTotal : this.isRace ? this.rings.length : this.id === 'rescue' ? this.people.length : this.id === 'deliver' ? this.drops.length : this.targets.length; }
   get count() {
+    if (this.kaiju) return this.kaiju.coresDown;
     if (this.isRace) return this.ringIdx;
     if (this.id === 'rescue') return this.people.filter((p) => p.state === 'safe').length;
     if (this.id === 'deliver') return this.drops.filter((d) => d.done).length;
@@ -435,7 +451,18 @@ export class Mission {
     let hint = '';
     for (const t of this.targets) if (t.alive) t.update?.(dt, this.t);
     this.sentries?.update(dt, this.t);
-    if (this.id === 'train') {
+    if (this.kaiju) {
+      const k = this.kaiju;
+      k.update(dt, this.t);
+      if (!k.awake) { target = k.def.home.clone().setY(Math.max(30, p.pos.y)); hint = `Fly to ${k.def.name}, ${k.def.where}`; }
+      else if (!k.defeated) {
+        let best: THREE.Vector3 | null = null, bd = 1e9;
+        for (const t of this.targets) if (t.alive) { const d = t.obj.position.distanceTo(p.pos); if (d < bd) { bd = d; best = t.obj.position; } }
+        target = best;
+        hint = k.blocks < 2 ? 'Shoot the glowing orange cores! SHIELD bounces orbs back' : 'Shoot the glowing orange cores!';
+      }
+      if (k.defeated && !this.done) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
+    } else if (this.id === 'train') {
       hint = this.trainUpdate(dt);
       let best: THREE.Vector3 | null = null, bd = 1e9;
       for (const t of this.targets) if (t.alive) { const d = t.obj.position.distanceTo(p.pos); if (d < bd) { bd = d; best = t.obj.position; } }
@@ -599,6 +626,7 @@ export class Mission {
     else if (this.id === 'range') progress = `TARGETS ${this.count}/${this.total}`;
     else if (this.id === 'deliver') progress = `DELIVERED ${this.count}/${this.total}`;
     else if (this.id === 'sentry') progress = `SENTRIES ${this.count}/${this.total}`;
+    else if (this.kaiju) progress = `${this.kaiju.def.name} · CORES ${this.count}/4`;
     else if (this.id === 'train') progress = `WAVE ${Math.max(1, this.wave)}/${trainSetup(train.level).waves} · DRONES ${this.count}/${this.total}`;
     else progress = 'FREE FLIGHT';
     const carried = this.id === 'deliver' ? this.bag.length : this.carried.length;
@@ -615,12 +643,14 @@ export class Mission {
     if (this.id === 'deliver') { this.drops.forEach((d) => !d.done && out.push({ p: d.pos, c: '#ffd23a' })); out.push({ p: this.depot, c: '#40f2ff' }); }
     if (this.id === 'range' || this.id === 'free') out.push({ p: RANGE_CENTRE, c: '#ff8514' });
     this.sentries?.markers(out);
+    this.kaiju?.markers(out);
     for (const w of this.waveSets) w.markers(out);
     return out;
   }
 
   dispose() {
     this.sentries?.dispose();
+    this.kaiju?.dispose();
     for (const w of this.waveSets) w.dispose();
     for (const b of this.arenaBoxes) { const i = this.world.boxes.indexOf(b); if (i >= 0) this.world.boxes.splice(i, 1); }
     this.arenaBoxes.length = 0;

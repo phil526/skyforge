@@ -184,6 +184,11 @@ body.has-pad #ws .hints { display: block; width: 130px; white-space: normal; tex
 #shieldbar.on i { background: linear-gradient(90deg, #8fd8ff, #ffffff); }
 #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; z-index: 6; background: radial-gradient(ellipse at center, rgba(255,60,30,0) 55%, rgba(255,60,30,.75) 100%); }
 #hud .hints { bottom: calc(6px + var(--safe-b)); }
+/* Version 33: kaiju boss health bar */
+.kaijubar { position: absolute; left: 50%; top: calc(96px + var(--safe-t, 0px)); transform: translateX(-50%); width: min(520px, 56vw); text-align: center; font: 900 italic 22px/1 system-ui, sans-serif; color: #ffd23a; letter-spacing: .12em; text-shadow: 0 2px 0 #7a1a00, 0 0 12px rgba(255,90,30,.6); }
+.kaijubar.hide { display: none; }
+.kaijubar .kb { margin-top: 6px; height: 14px; border-radius: 7px; background: rgba(20,10,10,.55); border: 2px solid rgba(255,210,58,.85); overflow: hidden; }
+.kaijubar .kb i { display: block; height: 100%; background: linear-gradient(90deg, #ff3a1a, #ff9a2a 60%, #ffd23a); transform-origin: 0 50%; transition: transform .25s; }
 #pausebtn { position: absolute; top: calc(8px + var(--safe-t)); right: calc(150px + var(--safe-r)); width: 44px; height: 44px; border-radius: 10px; font-size: 20px; font-weight: 900; background: var(--white); color: var(--ink); border: 3px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); pointer-events: auto; }
 #flash { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; font-family: var(--comic); font-size: clamp(60px, 14vw, 150px); color: var(--yellow); -webkit-text-stroke: 3px var(--ink); text-shadow: 6px 6px 0 var(--ink); opacity: 0; transform: scale(.6) rotate(-6deg); transition: opacity .2s, transform .25s cubic-bezier(.2,1.6,.4,1); }
 #flash.on { opacity: 1; transform: scale(1) rotate(-6deg); }

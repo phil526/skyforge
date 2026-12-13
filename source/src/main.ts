@@ -14,6 +14,7 @@ import { Pilot, MAG } from './flight';
 import { CombatHud } from './combathud';
 import { WalkIn, loadKidLibrary } from './walkin';
 import { loadSentryModel } from './sentry';
+import { loadKaijuModel } from './kaiju';
 import { applyLook, patchScene } from './look';
 import { Grass } from './grass';
 import { Jungle } from './jungle';
@@ -1489,7 +1490,7 @@ function startFlight(id: MissionId, walk = false) {
   updateFlightHints();
   if (!walkin) sfx.startEngine({ pack: loadout.pack, boots: loadout.boots, heavy: scale > 1.2 });
   sfx.ambience('hum', 0);
-  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id === 'sentry' || id === 'train' ? 'range' : id === 'valley' ? 'race' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
+  sfx.music(id === 'free' ? 'theme' : id === 'deliver' ? 'rescue' : id === 'sentry' || id === 'train' || id.startsWith('kaiju') ? 'range' : id === 'valley' ? 'race' : id, { fade: 2 }); sfx.musicLevel(0.3); sfx.voiceRoom(0.04);
   worldSfx.reset();
   if (world!.env.p.rain) setTimeout(() => { if (screen === 'flight') sfx.speak('c_storm'); }, 3500);
   skipBtn.classList.toggle('hide', !walkin);
@@ -1815,6 +1816,7 @@ async function boot() {
   await loadSuitLibrary();
   await loadKidLibrary();
   await loadSentryModel();
+  await loadKaijuModel();
   setPicture(realLook);
   titleStatus.textContent = 'Building the hangar…';
   await new Promise((r) => setTimeout(r, 30));

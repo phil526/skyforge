@@ -72,6 +72,10 @@ export interface Target {
   /** damage points left and the full amount (sentries): damage numbers and health bars use them */
   health?: number;
   maxHealth?: number;
+  /** (Version 33) kaiju cores: the most one hit can take off (a big laser or bounced bolt is not an instant win), no ramming */
+  cap?: number;
+  bigT?: number;
+  kaiju?: boolean;
 }
 
 interface Shot { kind: string; obj: THREE.Object3D; vel: THREE.Vector3; life: number; target?: Target; trail?: boolean; seed: number; age: number; dmg: number; point?: THREE.Vector3 }
@@ -212,7 +216,7 @@ export class Pilot {
   private camLook = new THREE.Vector3();
   private camPrev = new THREE.Vector3();
   private lookYaw = 0; private lookPitch = 0;
-  private shake = 0;
+  shake = 0;
   private graceT = 1.2;
   private fireCd = 0;
   private punchT = 0;
@@ -587,6 +591,10 @@ export class Pilot {
   /** a hit for `dmg` points (0 = the old rule: sentries take two hits, everything else pops) */
   hit(t: Target, dmg = 0, crit = false) {
     if (!t.alive) return;
+    if (t.cap) {
+      if (dmg >= 9999) { if (this.t - (t.bigT ?? -9) < 0.3) return; t.bigT = this.t; }
+      dmg = dmg <= 0 ? t.cap * 0.5 : Math.min(dmg, t.cap);
+    }
     if (t.health !== undefined) {
       const n = Math.round((dmg > 0 ? dmg : (t.maxHealth || 560) * 0.55 + 10) * (crit ? 1.5 : 1));
       t.health -= n;
@@ -629,7 +637,7 @@ export class Pilot {
   /** Flying straight through a balloon pops it too. */
   private rams() {
     for (const t of this.targets) {
-      if (!t.alive) continue;
+      if (!t.alive || t.cap) continue;
       const rr = t.radius + 2 * this.scale;
       if (t.obj.position.distanceToSquared(this.pos) < rr * rr) this.hit(t);
     }
