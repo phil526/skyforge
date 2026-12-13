@@ -16,6 +16,8 @@ export type KaijuId = 'tidejaw' | 'mossback' | 'bolthorn';
 
 interface KaijuDef {
   id: KaijuId; name: string; prefix: string; where: string;
+  /** the title on the entrance cutscene's name card */
+  title: string; roarPitch: number;
   home: THREE.Vector3; leash: number; standoff: number; speed: number;
   /** stays at sea level (crab) or follows the ground */
   sea: boolean;
@@ -34,19 +36,19 @@ interface KaijuDef {
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 export const KAIJU: Record<KaijuId, KaijuDef> = {
   tidejaw: {
-    id: 'tidejaw', name: 'TIDEJAW', prefix: 'kA_', where: 'out at sea', home: V(20, 0, 430), leash: 90, standoff: 95, speed: 9, sea: true,
+    id: 'tidejaw', name: 'TIDEJAW', prefix: 'kA_', where: 'out at sea', title: 'THE TIDE CRUSHER', roarPitch: 0.85, home: V(20, 0, 430), leash: 90, standoff: 95, speed: 9, sea: true,
     box: [12, 9, 21], orb: { color: new THREE.Color(0.4, 2.2, 2.4), speed: 34, n: 4, spread: 0.08, homing: 0 },
     wave: { color: new THREE.Color(0.7, 1.9, 2.4), speed: 44, range: 150 }, gap: 4.2, coreHealth: 9500, heartHealth: 14000,
     muzzles: [V(4.3, 23.2, 8.7), V(-4.3, 23.2, 8.7)], wakeDist: 260, scale: 1.7,
   },
   mossback: {
-    id: 'mossback', name: 'MOSSBACK', prefix: 'kB_', where: 'on Palm Cove, the jungle island', home: V(-330, 0, 330), leash: 70, standoff: 90, speed: 8, sea: false,
+    id: 'mossback', name: 'MOSSBACK', prefix: 'kB_', where: 'on Palm Cove, the jungle island', title: 'THE JUNGLE TITAN', roarPitch: 0.7, home: V(-330, 0, 330), leash: 70, standoff: 90, speed: 8, sea: false,
     box: [11, 9, 23], orb: { color: new THREE.Color(1.6, 2.4, 0.4), speed: 24, n: 3, spread: 0.12, homing: 0.5 },
     wave: { color: new THREE.Color(1.4, 1.8, 0.5), speed: 38, range: 130 }, gap: 4.8, coreHealth: 10000, heartHealth: 15000,
     muzzles: [V(0, 21, 30)], wakeDist: 240, scale: 2.0,
   },
   bolthorn: {
-    id: 'bolthorn', name: 'BOLTHORN', prefix: 'kC_', where: 'in the city, at Rocket Stadium', home: V(646, 0, -319), leash: 35, standoff: 85, speed: 9, sea: false,
+    id: 'bolthorn', name: 'BOLTHORN', prefix: 'kC_', where: 'in the city, at Rocket Stadium', title: 'THE STORM BEETLE', roarPitch: 1.15, home: V(646, 0, -319), leash: 35, standoff: 85, speed: 9, sea: false,
     box: [10, 7, 19], orb: { color: new THREE.Color(2.4, 2.1, 0.5), speed: 46, n: 6, spread: 0.2, homing: 0 },
     wave: { color: new THREE.Color(2.2, 1.9, 0.6), speed: 52, range: 140 }, gap: 3.6, coreHealth: 9800, heartHealth: 14500,
     muzzles: [V(0, 27.6, 21.8)], wakeDist: 250, scale: 1.6,
@@ -104,6 +106,14 @@ const RING_GEO = new THREE.RingGeometry(0.9, 1, 64).rotateX(-Math.PI / 2);
 
 type Phase = 'sleep' | 'rise' | 'fight' | 'down' | 'gone';
 
+/** entrance timeline (seconds): rising 0-4.5, the roar from 4.9, back to the suit by 8.2 */
+const RISE = 4.5, ROAR_AT = 4.9, INTRO_T = 8.2;
+/** kill cam (real seconds): slow motion, then speeding back up while the camera pulls out wide */
+const KILL_SLOW = 0.14, KILL_HOLD = 2.6, KILL_RAMP = 3.4;
+const roarK = (t: number) => { const a = THREE.MathUtils.smoothstep(t, ROAR_AT - 0.3, ROAR_AT + 0.3), b = 1 - THREE.MathUtils.smoothstep(t, ROAR_AT + 2.0, ROAR_AT + 2.7); return Math.min(a, b); };
+const ease = (x: number) => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
+const tmpM = new THREE.Matrix4(), tmpQa = new THREE.Quaternion(), tmpQb = new THREE.Quaternion(), UPV = new THREE.Vector3(0, 1, 0);
+
 export class Kaiju {
   def: KaijuDef;
   root = new THREE.Group();
@@ -141,6 +151,15 @@ export class Kaiju {
   onHeart: ((t: Target) => void) | null = null;
   private bar: HTMLElement;
   private barFill: HTMLElement;
+  /** (Version 34) cutscenes: the entrance (rise + roar + name card) and the slow-mo kill cam on the final blow */
+  cut: null | { kind: 'intro' | 'kill'; t: number; hold: THREE.Vector3; end: number } = null;
+  timeScale = 1;
+  /** real (unscaled) frame time, set by the game loop: cutscenes run on it while the world is in slow motion */
+  realDt = 1 / 60;
+  private camPos = new THREE.Vector3(); private camLook = new THREE.Vector3(); private camFov = 50; private camBlend = 0;
+  private killAt = new THREE.Vector3();
+  private cutBox: HTMLElement;
+  private roared = false;
 
   constructor(id: KaijuId, private scene: THREE.Scene, private world: World, private pilot: Pilot) {
     const D = (this.def = KAIJU[id]);
@@ -202,6 +221,12 @@ export class Kaiju {
     this.bar.innerHTML = `<div class="kn">${D.name}</div><div class="kb"><i></i></div>`;
     this.barFill = this.bar.querySelector('i')!;
     (document.getElementById('hud') || document.body).appendChild(this.bar);
+    // letterbox bars + name card for the cutscenes (tap or press A to skip the entrance)
+    this.cutBox = document.createElement('div');
+    this.cutBox.className = 'kcutbox';
+    this.cutBox.innerHTML = `<i class="lb t"></i><i class="lb b"></i><div class="kcard"><b>${D.name}</b><span>${D.title}</span></div><div class="skip">Press A or tap to skip</div>`;
+    this.cutBox.addEventListener('pointerdown', () => { if (this.cut?.kind === 'intro') this.skipCut(); });
+    document.body.appendChild(this.cutBox);
   }
 
   /** the targets the suit can shoot right now (the heart joins once it opens) */
@@ -222,13 +247,15 @@ export class Kaiju {
     if (this.phase !== 'sleep') return;
     this.phase = 'rise'; this.pt = 0;
     sfx.alarm(3); sfx.rumble(4); sfx.bassHit(1.4);
-    this.say(`${this.def.name} is waking up!`, 3);
     this.bar.classList.remove('hide');
+    this.cut = { kind: 'intro', t: 0, hold: this.pilot.pos.clone(), end: INTRO_T };
+    this.letterbox(true);
   }
 
   update(dt: number, time: number) {
     const p = this.pilot, D = this.def;
     this.pt += dt;
+    if (this.cut) this.cutStep();
     if (this.heartOpen > 0 && this.heartOpen < 1) this.heartOpen = Math.min(1, this.heartOpen + dt * 0.8);
     const R = this.root;
     const flat = Math.hypot(p.pos.x - R.position.x, p.pos.z - R.position.z);
@@ -236,7 +263,7 @@ export class Kaiju {
       if (flat < D.wakeDist) this.wake();
       if (D.id === 'mossback') this.parts.head && (this.parts.head.rotation.x = this.rest.head.x + 0.35 + Math.sin(time * 0.6) * 0.03);
     } else if (this.phase === 'rise') {
-      const RISE = 4.5, u = Math.min(1, this.pt / RISE), e = u * u * (3 - 2 * u);
+      const u = Math.min(1, this.pt / RISE), e = u * u * (3 - 2 * u);
       const gy = this.groundY(R.position.x, R.position.z);
       R.position.y = gy + this.sleepDrop() * (1 - e);
       p.shake = Math.max(p.shake, 0.25 * (1 - u) * Math.min(1, 300 / Math.max(60, flat)));
@@ -247,14 +274,17 @@ export class Kaiju {
         p.particles.burst(at, 10, 16, D.sea ? new THREE.Color('#e8fbff') : new THREE.Color('#9a8a70'), 3.2, 1.4, D.sea ? 14 : 6);
       }
       if (D.id === 'mossback') this.eyeMats.forEach((m) => (m.emissiveIntensity = 0.3 + 2.2 * e));
-      this.face(dt * 0.6);
-      this.roarPose(u);
-      if (u >= 1) {
-        this.phase = 'fight'; this.pt = 0; this.attackT = 2.5;
-        sfx.bassHit(1.6); sfx.launchRoar(1.4);
-        p.word(D.name + '!', R.position.clone().add(V(0, 34 * D.scale, 0)), { size: 70, fill: '#ffb347', burst: '#ff4a1a' }, true);
-        this.say('Shoot the glowing ORANGE cores!', 3.5);
+      if (u < 1) this.face(dt * 0.6);
+      // the roar: a big stretch, the loudest noise in the world, the name card
+      if (!this.roared && this.pt >= ROAR_AT) {
+        this.roared = true;
+        sfx.roar(D.roarPitch); sfx.bassHit(1.8);
+        this.cutBox.classList.add('named');
       }
+      if (this.roared && this.pt < ROAR_AT + 2.2) p.shake = Math.max(p.shake, 0.45);
+      if (this.pt >= ROAR_AT + 2.5) this.cutBox.classList.remove('named');
+      this.roarPose(this.pt < RISE ? Math.sin(u * Math.PI) * 0.35 : roarK(this.pt));
+      if (this.pt >= INTRO_T) this.startFight();
     } else if (this.phase === 'fight') {
       this.fight(dt, time, flat);
     } else if (this.phase === 'down') {
@@ -336,8 +366,7 @@ export class Kaiju {
   }
 
   /** the rise: a big stretch and a roar */
-  private roarPose(u: number) {
-    const k = Math.sin(Math.min(1, u) * Math.PI);
+  private roarPose(k: number) {
     const P = this.parts, r = this.rest, id = this.def.id;
     if (id === 'tidejaw') { if (P.armL) P.armL.rotation.x = r.armL.x - 0.7 * k; if (P.armR) P.armR.rotation.x = r.armR.x - 0.7 * k; if (P.clawL) P.clawL.rotation.x = r.clawL.x + 0.5 * k; if (P.clawR) P.clawR.rotation.x = r.clawR.x + 0.5 * k; }
     if (id === 'mossback') { if (P.head) P.head.rotation.x = r.head.x - 0.45 * k; if (P.jaw) P.jaw.rotation.x = r.jaw.x + 0.55 * k; }
@@ -505,6 +534,106 @@ export class Kaiju {
     }
   }
 
+  private letterbox(on: boolean) {
+    this.cutBox.classList.toggle('on', on);
+    this.cutBox.classList.toggle('intro', on && this.cut?.kind === 'intro');
+    document.body.classList.toggle('kcut', on);
+  }
+
+  /** a point near the kaiju in its own facing frame (x right, y up, z towards where it looks), sized by its scale */
+  private frame(dx: number, dy: number, dz: number, base?: THREE.Vector3) {
+    const S = this.def.scale, R = this.root.position;
+    const b = base || V(R.x, this.groundY(R.x, R.z), R.z);
+    const c = Math.cos(this.yaw), sn = Math.sin(this.yaw);
+    return V(b.x + (dx * c + dz * sn) * S, b.y + dy * S, b.z + (-dx * sn + dz * c) * S);
+  }
+
+  /** where the head is (for the roar close-up) */
+  private headPoint() {
+    const P = this.parts;
+    if (P.head) return P.head.localToWorld(V(0, 0, this.def.id === 'mossback' ? 5 : 3));
+    return this.root.localToWorld(V(0, 21, 10));
+  }
+
+  /** move the cutscene camera along its shots; the kill cam also sets the world's slow motion */
+  private cutStep() {
+    const c = this.cut!, D = this.def;
+    c.t += this.realDt;
+    if (c.kind === 'intro') {
+      const t = this.pt;
+      // in the city the camera stays above the rooftops
+      const up = D.id === 'bolthorn' ? 26 : 0;
+      if (t < 2.4) { const k = ease(t / 2.4); this.camPos.lerpVectors(this.frame(-62, 7 + up, 104), this.frame(-44, 10 + up, 86), k); this.camLook.copy(this.frame(0, 13, 0)); this.camFov = 52; }
+      else if (t < ROAR_AT - 0.1) { const k = ease((t - 2.4) / (ROAR_AT - 2.5)); this.camPos.lerpVectors(this.frame(78, 5 + up, 42), this.frame(56, 9 + up, 72), k); this.camLook.copy(this.frame(0, 19, 0)); this.camFov = 50; }
+      else {
+        // the roar close-up: low, in front of its face, slowly pushing in
+        const h = this.headPoint(), k = ease((t - ROAR_AT) / 2.6);
+        const fwd = V(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+        this.camPos.copy(h).addScaledVector(fwd, (40 - 10 * k) * D.scale).add(V(0, (D.id === 'bolthorn' ? 2 : -7) * D.scale, 0)).add(V(fwd.z, 0, -fwd.x).multiplyScalar(6 * D.scale));
+        this.camLook.copy(h); this.camFov = 46;
+      }
+      this.camBlend = ease((t - (INTRO_T - 0.9)) / 0.9);
+    } else {
+      // kill cam
+      const t = c.t, S = D.scale;
+      this.timeScale = t < KILL_HOLD ? KILL_SLOW : t < KILL_RAMP ? KILL_SLOW + (1 - KILL_SLOW) * ease((t - KILL_HOLD) / (KILL_RAMP - KILL_HOLD)) : 1;
+      const kc = this.root.position.clone().add(V(0, 14 * S, 0));
+      const oh = this.killAt.clone().sub(kc).setY(0);
+      if (oh.lengthSq() < 1) oh.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      oh.normalize().applyAxisAngle(UPV, 0.75 + t * 0.3);
+      const close = this.killAt.clone().addScaledVector(oh, 58 * S).add(V(0, 14 * S, 0));
+      const wide = this.frame(0, 34, 0).add(V(Math.sin(this.yaw + 2.2), 0, Math.cos(this.yaw + 2.2)).multiplyScalar(115 * S));
+      const w = ease((t - KILL_HOLD) / 1.4);
+      // swing round the kaiju (not through it) from the close-up to the wide shot
+      const polar = (q: THREE.Vector3) => { const d = q.clone().sub(kc); return [Math.atan2(d.x, d.z), Math.hypot(d.x, d.z), d.y]; };
+      const [a0, d0, h0] = polar(close), [a1, d1, h1] = polar(wide);
+      let da = a1 - a0; da = Math.atan2(Math.sin(da), Math.cos(da));
+      const a = a0 + da * w, dd = d0 + (d1 - d0) * w + Math.sin(w * Math.PI) * 30 * S, hh = h0 + (h1 - h0) * w;
+      this.camPos.set(kc.x + Math.sin(a) * dd, kc.y + hh, kc.z + Math.cos(a) * dd);
+      this.camLook.lerpVectors(this.killAt, kc, w);
+      this.camFov = 42 + 10 * w;
+      if (c.end === 99 && this.defeated && this.downT >= 5.2) c.end = t + 0.9;
+      this.camBlend = c.end === 99 ? 0 : ease(1 - (c.end - t) / 0.9);
+      if (t >= c.end) { this.cut = null; this.timeScale = 1; this.letterbox(false); }
+    }
+    const gy = this.groundY(this.camPos.x, this.camPos.z);
+    this.camPos.y = Math.max(this.camPos.y, gy + 3);
+    // never inside a building
+    const q = this.camPos;
+    for (const b of this.world.boxes) {
+      if (b === this.box) continue;
+      if (q.x > b.min.x - 2 && q.x < b.max.x + 2 && q.z > b.min.z - 2 && q.z < b.max.z + 2 && q.y > b.min.y - 2 && q.y < b.max.y + 3) q.y = b.max.y + 3;
+    }
+    // and with a clear view: if a building is in the way, rise until it is not
+    for (let i = 0; i < 8 && this.blocked(q, this.camLook); i++) q.y += 8;
+  }
+
+  private ray = new THREE.Ray(); private bx = new THREE.Box3(); private hitP = new THREE.Vector3();
+  private blocked(from: THREE.Vector3, to: THREE.Vector3) {
+    const d = from.distanceTo(to) - 6 * this.def.scale;
+    if (d <= 0) return false;
+    this.ray.set(from, to.clone().sub(from).normalize());
+    for (const b of this.world.boxes) {
+      if (b === this.box) continue;
+      this.bx.min.copy(b.min); this.bx.max.copy(b.max);
+      if (this.ray.intersectBox(this.bx, this.hitP) && this.hitP.distanceTo(from) < d) return true;
+    }
+    return false;
+  }
+
+  /** the game loop calls this after the suit has set its own camera: the cutscene takes over (and blends back) */
+  applyCam(cam: THREE.PerspectiveCamera) {
+    if (!this.cut) return;
+    const b = this.camBlend;
+    tmpM.lookAt(this.camPos, this.camLook, UPV); tmpQa.setFromRotationMatrix(tmpM);
+    tmpQb.copy(cam.quaternion);
+    cam.position.lerpVectors(this.camPos, cam.position, b);
+    cam.quaternion.slerpQuaternions(tmpQa, tmpQb, b);
+    cam.fov = this.camFov + (cam.fov - this.camFov) * b;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+  }
+
   /** a core was knocked out (called by the mission when the suit's shot finishes one) */
   coreDown(t: Target) {
     const c = this.cores.find((x) => x.t === t);
@@ -529,10 +658,37 @@ export class Kaiju {
     if (this.move && !this.fired) { this.move = ''; this.attackT = 2.2; }
   }
 
+  private startFight() {
+    const p = this.pilot, D = this.def, R = this.root;
+    this.phase = 'fight'; this.pt = 0; this.attackT = 2.5;
+    this.cut = null; this.letterbox(false);
+    R.position.y = this.groundY(R.position.x, R.position.z);
+    sfx.bassHit(1.2);
+    p.word(D.name + '!', R.position.clone().add(V(0, 34 * D.scale, 0)), { size: 70, fill: '#ffb347', burst: '#ff4a1a' }, true);
+    this.say('Shoot the glowing ORANGE cores!', 3.5);
+  }
+
+  /** skip the entrance (A / tap): straight to the fight */
+  skipCut() {
+    if (this.cut?.kind !== 'intro') return;
+    this.cutBox.classList.remove('named');
+    this.roarPose(0);
+    this.startFight();
+  }
+
   private startDown() {
     this.phase = 'down'; this.downT = 0; this.move = '';
-    sfx.alarm(1); sfx.powerDown(); sfx.rumble(5);
+    sfx.alarm(1); sfx.powerDown(); sfx.rumble(5); sfx.slowmo();
     this.say(`${this.def.name} is powering down!`, 3);
+    // the final blow: slow motion and a camera that swings round the heart core
+    const h = this.cores.find((c) => c.heart);
+    this.killAt.copy(h ? h.t.obj.position : this.root.position);
+    this.cut = { kind: 'kill', t: 0, hold: this.pilot.pos.clone(), end: 99 };
+    this.timeScale = KILL_SLOW;
+    this.pilot.flashReq = Math.max(this.pilot.flashReq, 0.45);
+    this.letterbox(true);
+    for (const o of this.orbs) o.m.removeFromParent();
+    this.orbs.length = 0;
   }
 
   private fall(dt: number) {
@@ -567,7 +723,7 @@ export class Kaiju {
       p.word('KAIJU DOWN!', at.clone().add(V(0, 12, 0)), { size: 76, fill: '#ffd23a', burst: '#ff4a1a' }, true);
       this.bar.classList.add('hide');
     }
-    if (this.downT >= 6) this.phase = 'gone';
+    if (this.downT >= 6.5) this.phase = 'gone';
   }
 
   private updateMarkers() {
@@ -596,5 +752,7 @@ export class Kaiju {
     if (i >= 0) this.world.boxes.splice(i, 1);
     this.root.removeFromParent();
     this.bar.remove();
+    this.cutBox.remove();
+    document.body.classList.remove('kcut');
   }
 }
