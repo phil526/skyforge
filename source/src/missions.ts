@@ -461,7 +461,7 @@ export class Mission {
         target = best;
         hint = k.blocks < 2 ? 'Shoot the glowing orange cores! SHIELD bounces orbs back' : 'Shoot the glowing orange cores!';
       }
-      if (k.defeated && !this.done) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
+      if (k.defeated && !k.cut && !this.done) { this.done = true; sfx.win(); sfx.cheer(true); sfx.speak('c_complete'); }
     } else if (this.id === 'train') {
       hint = this.trainUpdate(dt);
       let best: THREE.Vector3 | null = null, bd = 1e9;

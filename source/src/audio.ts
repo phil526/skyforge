@@ -509,6 +509,24 @@ class Sfx {
     this.tone('sawtooth', 60, 180, t, 0.2, 0.12 * heavy, 1.4, o);
     this.bassHit(heavy);
   }
+  /** (Version 34) a giant robot kaiju's roar: a deep sliding growl with metal grind on top (pitch < 1 = bigger) */
+  roar(pitch = 1) {
+    if (!this.ctx) return; const t = this.ctx.currentTime; const o = this.out(0.7);
+    this.tone('sawtooth', 120 * pitch, 42 * pitch, t, 0.25, 0.32, 2.6, o);
+    this.tone('square', 76 * pitch, 33 * pitch, t + 0.06, 0.3, 0.16, 2.4, o);
+    this.tone('sawtooth', 240 * pitch, 150 * pitch, t + 0.1, 0.35, 0.08, 2.2, o);
+    this.noiseHit('bandpass', 520 * pitch, 160 * pitch, t, 0.3, 0.9, 2.6, o, 2.2);
+    this.noiseHit('lowpass', 1600, 220, t + 0.05, 0.2, 0.55, 2.2, o);
+    this.noiseHit('highpass', 2600, 1800, t + 0.2, 0.4, 0.12, 1.6, o);
+    this.rumble(3);
+  }
+  /** the slow-motion kill cam starting: a deep whoomp that drops away */
+  slowmo() {
+    if (!this.ctx) return; const t = this.ctx.currentTime; const o = this.out(0.8);
+    this.tone('sine', 320, 28, t, 0.01, 0.6, 2.2, o);
+    this.noiseHit('lowpass', 3000, 90, t, 0.01, 0.5, 2.0, o);
+    this.bassHit(1.6);
+  }
   zap() {
     if (!this.ctx) return; const t = this.ctx.currentTime; const o = this.out(0.4);
     this.tone('sawtooth', 2400, 300, t, 0.003, 0.12, 0.25, o);

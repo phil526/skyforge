@@ -1718,6 +1718,11 @@ function step(dt: number) {
   // flight / results
   if (screen === 'results') for (const a of acts) resultsMenu.handle(a);
   if (pilot && mission && world) {
+    // (Version 34) kaiju cutscenes: the world can run in slow motion, the suit waits where it is
+    const kj = mission.kaiju;
+    if (kj && screen === 'flight') { kj.realDt = dt; dt *= kj.timeScale; }
+    if (kj?.cut?.kind === 'intro' && screen === 'flight' && acts.some((a) => a === 'ok' || a === 'back' || a === 'fire' || a === 'boost')) { kj.skipCut(); acts.length = 0; }
+    if (kj?.cut && screen === 'flight') acts.splice(0, acts.length, ...acts.filter((a) => a === 'start'));
     if (screen === 'flight') {
       for (const a of acts) {
         if (a === 'start') { openPause(); break; }
@@ -1728,8 +1733,9 @@ function step(dt: number) {
       }
     }
     if (screen === 'flight' || screen === 'results') {
-      pilot.fire(screen === 'flight' && input.state.fire);
+      pilot.fire(screen === 'flight' && input.state.fire && !kj?.cut);
       pilot.update(dt, world.boxes);
+      if (kj?.cut) { pilot.pos.copy(kj.cut.hold); pilot.vel.set(0, 0, 0); pilot.speed = 0; }
       if (screen === 'flight') { doorStep(dt); weatherStep(dt); }
       { const fs = flightSuit!;
         if (screen === 'flight' && !pilot.landed) fs.soot = Math.min(1, fs.soot + dt * (0.003 + (pilot.boosting ? 0.014 : 0)));
@@ -1741,6 +1747,7 @@ function step(dt: number) {
       sfx.waterfall(Math.max(0, 1 - flightCam.position.distanceTo(world!.nearestFall(flightCam.position)) / 160) ** 1.6);
       world.cityLife.screenCam(renderer, pilot.pos);
       const st = mission.update(dt);
+      kj?.applyCam(flightCam);
       fun?.update(dt, flightCam);
       // HUD
       (objEl.children[0] as HTMLElement).textContent = st.title;
