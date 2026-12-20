@@ -86,7 +86,7 @@ class Input {
     let aim = k.has('KeyV') || this.mouseAim;
     if (this.mouseFire) fire = true;
 
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pads = navigator.getGamepads ? ((globalThis as typeof globalThis & { TrocaderoPad?: { read(): ReturnType<Navigator['getGamepads']> } }).TrocaderoPad?.read() ?? navigator.getGamepads()) : [];
     for (const p of pads) {
       if (!p || !p.connected) continue;
       this.padConnected = true;
@@ -105,7 +105,7 @@ class Input {
       if (b(0) > 0.5) thrust = 1; // A = fly (hold), let go to brake and come down
       if (rt > 0.3 || b(2) > 0.5) fire = true; // RT = fire (X still works too)
       if (lt > 0.3) aim = true; // LT = aim over the shoulder (the suit hovers while aiming in the air)
-      if (b(4) > 0.5) boost = true; // LB = boost in the air, sprint on the ground
+      if (b(4) > 0.5 || b(10) > 0.5) boost = true; // LB = boost in the air, sprint on the ground
       if (b(3) > 0.5) shield = true; // Y = SHIELD in flight (one press, 10 s) (Y is still 'cam' in the menus; R3 is the flight camera)
       // menu edges with repeat
       const edge = (name: string, on: boolean, act: Action, repeat = false) => {
